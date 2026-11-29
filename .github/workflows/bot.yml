@@ -1,5 +1,4 @@
 
-
 name: MAGMA SYSTEM
 
 on:
@@ -25,3 +24,5 @@ jobs:
         run: node index.js
         env:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          CREATOR_ID: ${{ secrets.CREATOR_ID }}
