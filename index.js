@@ -10,16 +10,18 @@ const client = new Client({
 });
 
 client.once('ready', () => {
-    console.log('================================');
-    console.log('       MAGMA SYSTEM');
-    console.log('       STATUS: ONLINE');
+    console.log('MAGMA SYSTEM ONLINE');
     console.log(`Bot: ${client.user.tag}`);
-    console.log(`Servers: ${client.guilds.cache.size}`);
-    console.log('================================');
 });
 
-client.on('error', error => {
-    console.error('Discord Error:', error);
+client.on('interactionCreate', async interaction => {
+    if (!interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === 'ping') {
+        await interaction.reply({
+            content: `سرعة استجابة MAGMA SYSTEM: ${client.ws.ping}ms`
+        });
+    }
 });
 
 client.login(process.env.DISCORD_TOKEN);
