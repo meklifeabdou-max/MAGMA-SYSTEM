@@ -1,21 +1,27 @@
 
-const { Client, GatewayIntentBits } = require('discord.js');
 
-const client = new Client({
-    intents: [
-        GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildMessages,
-        GatewayIntentBits.MessageContent
-    ]
-});
+name: MAGMA SYSTEM
 
-client.once('ready', () => {
-    console.log('==========================');
-    console.log('      MAGMA SYSTEM');
-    console.log('       IS ONLINE!');
-    console.log(`Bot: ${client.user.tag}`);
-    console.log(`Servers: ${client.guilds.cache.size}`);
-    console.log('==========================');
-});
+on:
+  workflow_dispatch:
 
-client.login(process.env.DISCORD_TOKEN);
+jobs:
+  start:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download project
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Start MAGMA SYSTEM
+        run: node index.js
+        env:
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
