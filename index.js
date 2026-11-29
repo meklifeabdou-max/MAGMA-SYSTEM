@@ -8,8 +8,7 @@ const {
     ChannelType,
     ActionRowBuilder,
     ButtonBuilder,
-    ButtonStyle,
-    OverwriteType
+    ButtonStyle
 } = require('discord.js');
 
 const client = new Client({
@@ -29,8 +28,10 @@ const ticketSettings = new Map();
 const ticketOwners = new Map();
 const ticketClaims = new Map();
 const systemChannels = new Map();
-const aiMemory = new Map();
 const spamTracker = new Map();
+
+// منع معالجة الرسالة نفسها أكثر من مرة
+const handledAiMessages = new Set();
 
 function getSecurity(guildId) {
     if (!security.has(guildId)) {
@@ -594,7 +595,7 @@ client.on(Events.InteractionCreate, async interaction => {
             const member = await getMember(interaction);
             const role = interaction.options.getRole('رتبة');
 
-            if (!member) return reply(interaction, 'العضو غير موجود.');
+            if (!member) return reply(interaction, 'العضو غير الموجود.');
             if (role.position >= botMember.roles.highest.position) {
                 return reply(interaction, 'رتبة البوت يجب أن تكون أعلى من الرتبة المطلوبة.');
             }
@@ -709,6 +710,17 @@ client.on(Events.MessageCreate, async message => {
 
     if (!mentioned && !repliedToBot) return;
 
+    // تجاهل أي معالجة مكررة للرسالة نفسها
+    if (handledAiMessages.has(message.id)) return;
+
+    handledAiMessages.add(message.id);
+
+    // الاحتفاظ بآخر 2000 رسالة تمت معالجتها
+    if (handledAiMessages.size > 2000) {
+        const oldestMessageId = handledAiMessages.values().next().value;
+        handledAiMessages.delete(oldestMessageId);
+    }
+
     const question = message.content
         .replace(/<@!?\d+>/g, '')
         .trim();
@@ -736,9 +748,6 @@ client.on(Events.MessageCreate, async message => {
         return message.reply('هلا بيك، شتحتاج؟ آني MAGMA AI وحاضر أساعدك.');
     }
 
-    const memoryKey = `${message.channel.id}:${message.author.id}`;
-    const history = aiMemory.get(memoryKey) || [];
-
     try {
         await message.channel.sendTyping();
 
@@ -760,8 +769,10 @@ client.on(Events.MessageCreate, async message => {
                                 'تحدث باللهجة العراقية الطبيعية دائماً، واستخدم تعابير مفهومة. ' +
                                 'كن محترماً وواضحاً ومختصراً. لا تدّعي أنك إنسان أو تملك صلاحيات إدارية.'
                         },
-                        ...history,
-                        { role: 'user', content: question.slice(0, 2000) }
+                        {
+                            role: 'user',
+                            content: question.slice(0, 2000)
+                        }
                     ],
                     max_completion_tokens: 500,
                     temperature: 0.7
@@ -781,13 +792,6 @@ client.on(Events.MessageCreate, async message => {
         if (!answer) {
             return message.reply('ما حصلت جواب مناسب هالمرة.');
         }
-
-        history.push(
-            { role: 'user', content: question.slice(0, 2000) },
-            { role: 'assistant', content: answer }
-        );
-
-        aiMemory.set(memoryKey, history.slice(-10));
 
         return message.reply({
             content: answer.slice(0, 1900),
