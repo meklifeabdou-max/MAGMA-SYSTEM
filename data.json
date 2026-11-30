@@ -1,5 +1,17 @@
 {
   "balances": {
     "1555559608460779522:1512913800968409283": 11
-  }
+  },
+  "conversionRequests": [
+    {
+      "id": "1576925791395258438",
+      "guildId": "1555559608460779522",
+      "userId": "1512913800968409283",
+      "amount": 11,
+      "status": "pending",
+      "createdAt": 1796038806901,
+      "reviewedBy": null,
+      "reviewedAt": null
+    }
+  ]
 }
