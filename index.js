@@ -1842,6 +1842,128 @@ client.on(Events.InteractionCreate, async interaction => {
     }
 });
 // ==========================================
+// MAGMA SYSTEM | AI CHAT
+// ==========================================
+
+const aiMemory = new Map();
+
+const GROQ_API_KEY = process.env.GROQ_API_KEY;
+const CREATOR_ID = process.env.CREATOR_ID;
+
+client.on(Events.MessageCreate, async message => {
+    try {
+        if (!message.guild || message.author.bot) return;
+        if (!GROQ_API_KEY) return;
+
+        const mentioned = message.mentions.has(client.user);
+
+        let repliedToBot = false;
+
+        if (message.reference?.messageId) {
+            const repliedMessage = await message.channel.messages
+                .fetch(message.reference.messageId)
+                .catch(() => null);
+
+            repliedToBot = repliedMessage?.author.id === client.user.id;
+        }
+
+        // لا يرد إلا عند المنشن أو الرد على رسالة البوت
+        if (!mentioned && !repliedToBot) return;
+
+        const content = message.content
+            .replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '')
+            .trim();
+
+        if (!content) {
+            return message.reply('هلا بيك، شنو تحتاج؟');
+        }
+
+        const memoryKey = `${message.channel.id}:${message.author.id}`;
+
+        if (!aiMemory.has(memoryKey)) {
+            aiMemory.set(memoryKey, []);
+        }
+
+        const history = aiMemory.get(memoryKey);
+
+        if (
+            CREATOR_ID &&
+            /من صنعك|منو صنعك|من مطورك|من برمجك/i.test(content)
+        ) {
+            return message.reply(
+                `تم تطويري بواسطة <@${CREATOR_ID}>.`
+            );
+        }
+
+        await message.channel.sendTyping();
+
+        const messages = [
+            {
+                role: 'system',
+                content:
+                    'أنت مساعد ذكي داخل بوت MAGMA SYSTEM في ديسكورد. ' +
+                    'تحدث باللهجة العراقية الطبيعية، وكن مختصراً وواضحاً ومفيداً. ' +
+                    'لا تكرر الردود ولا تتكلم بطريقة روبوتية. ' +
+                    'أجب عن أسئلة الأعضاء بشكل طبيعي.'
+            },
+            ...history,
+            {
+                role: 'user',
+                content
+            }
+        ];
+
+        const response = await fetch(
+            'https://api.groq.com/openai/v1/chat/completions',
+            {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${GROQ_API_KEY}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    model: 'openai/gpt-oss-20b',
+                    messages,
+                    temperature: 0.7,
+                    max_tokens: 700
+                })
+            }
+        );
+
+        if (!response.ok) {
+            const error = await response.text();
+            console.error('AI API Error:', error);
+            return message.reply('صار خطأ بالذكاء الاصطناعي، حاول بعد شوي.');
+        }
+
+        const data = await response.json();
+
+        const answer = data.choices?.[0]?.message?.content?.trim();
+
+        if (!answer) {
+            return message.reply('ما قدرت أجهز رد حالياً.');
+        }
+
+        history.push(
+            { role: 'user', content },
+            { role: 'assistant', content: answer }
+        );
+
+        if (history.length > 20) {
+            history.splice(0, history.length - 20);
+        }
+
+        await message.reply({
+            content: answer.slice(0, 2000),
+            allowedMentions: { repliedUser: false }
+        });
+
+    } catch (error) {
+        console.error('MAGMA AI Error:', error);
+    }
+});
+
+// ==========================================
 // MAGMA SYSTEM | LOGIN
 // ==========================================
 
