@@ -30,6 +30,7 @@ let conversionRequests = [];
 
 const CONVERSION_REQUEST_CHANNEL_ID = '1576911862379970560';
 const handlingConversions = new Set();
+const creatingConversionRequests = new Set();
 
 let dataReady = Promise.resolve();
 let saveQueue = Promise.resolve();
@@ -149,18 +150,18 @@ async function loadPersistentData() {
 function savePersistentData() {
     if (!GITHUB_TOKEN || !GITHUB_REPOSITORY) {
         console.error('Cannot save: GitHub environment variables are missing.');
-        return Promise.resolve();
+        return Promise.reject(
+            new Error('GitHub environment variables are missing.')
+        );
     }
 
-    saveQueue = saveQueue.then(async () => {
+    saveQueue = saveQueue.catch(() => {}).then(async () => {
         economy.conversionRequests = conversionRequests;
 
         await writeGitHubJson('data.json', economy);
         await writeGitHubJson('giveaways.json', giveaways);
 
         console.log('MAGMA data saved to GitHub.');
-    }).catch(error => {
-        console.error('MAGMA save error:', error);
     });
 
     return saveQueue;
@@ -327,7 +328,25 @@ async function handleConversionButton(interaction) {
             request.reviewedBy = interaction.user.id;
             request.reviewedAt = Date.now();
 
-            await savePersistentData();
+            try {
+                await savePersistentData();
+            } catch (error) {
+                setBalance(
+                    request.guildId,
+                    request.userId,
+                    currentBalance
+                );
+
+                request.status = 'pending';
+                request.reviewedBy = null;
+                request.reviewedAt = null;
+
+                console.error('Conversion acceptance save error:', error);
+
+                return interaction.editReply(
+                    'تعذر حفظ التحويل. لم يتم تأكيد العملية، حاول مرة أخرى.'
+                );
+            }
 
             await interaction.message.edit({
                 embeds: [makeConversionEmbed(request)],
@@ -427,7 +446,6 @@ async function finishGiveaway(giveaway) {
     try {
         const participants = [...giveaway.participants];
 
-        // خلط المشاركين لاختيار الفائزين
         for (let i = participants.length - 1; i > 0; i--) {
             const j = Math.floor(Math.random() * (i + 1));
             [participants[i], participants[j]] = [
@@ -552,8 +570,6 @@ const ticketClaims = new Map();
 const systemChannels = new Map();
 const spamTracker = new Map();
 
-const handledAiMessages = new Set();
-
 function getSecurity(guildId) {
     if (!security.has(guildId)) {
         security.set(guildId, {
@@ -650,7 +666,6 @@ client.once(Events.ClientReady, async () => {
     dataReady = loadPersistentData();
     await dataReady;
 
-    // فحص القيفوايات كل 15 ثانية حتى بعد إعادة تشغيل البوت
     setInterval(async () => {
         const now = Date.now();
 
@@ -670,7 +685,6 @@ client.on(Events.InteractionCreate, async interaction => {
     try {
         await dataReady;
 
-        // أزرار قبول ورفض تحويل MAGMA
         if (
             interaction.isButton() &&
             (
@@ -681,7 +695,6 @@ client.on(Events.InteractionCreate, async interaction => {
             return await handleConversionButton(interaction);
         }
 
-        // زر المشاركة بالقيفواي
         if (
             interaction.isButton() &&
             interaction.customId.startsWith('magma_giveaway_join:')
@@ -689,7 +702,6 @@ client.on(Events.InteractionCreate, async interaction => {
             return await handleGiveawayButton(interaction);
         }
 
-        // أزرار التكت
         if (interaction.isButton()) {
             if (interaction.customId === 'magma_ticket_open') {
                 const config = ticketSettings.get(interaction.guild.id);
@@ -951,95 +963,120 @@ client.on(Events.InteractionCreate, async interaction => {
         // ==========================================
 
         if (name === 'تحويل_بروبوت') {
-            const amount = interaction.options.getInteger('المبلغ', true);
-
-            if (!Number.isSafeInteger(amount) || amount <= 0) {
-                return reply(interaction, 'المبلغ غير صالح.');
-            }
-
-            const currentBalance = getBalance(
-                guild.id,
-                interaction.user.id
-            );
-
-            if (currentBalance < amount) {
-                return reply(
-                    interaction,
-                    'رصيد MAGMA الخاص بك لا يكفي لهذا التحويل.'
-                );
-            }
-
-            const existingRequest = conversionRequests.find(
-                request =>
-                    request.guildId === guild.id &&
-                    request.userId === interaction.user.id &&
-                    request.status === 'pending'
-            );
-
-            if (existingRequest) {
-                return reply(
-                    interaction,
-                    'لديك طلب تحويل قيد المراجعة بالفعل. انتظر حتى تتم معالجته.'
-                );
-            }
-
+            // الرد مباشرة حتى لا تنتهي مهلة Discord
             await interaction.deferReply({ ephemeral: true });
 
-            const requestChannel = await client.channels.fetch(
-                CONVERSION_REQUEST_CHANNEL_ID
-            ).catch(() => null);
+            const lockKey = `${guild.id}:${interaction.user.id}`;
 
-            if (
-                !requestChannel ||
-                !requestChannel.isTextBased() ||
-                requestChannel.guildId !== guild.id
-            ) {
+            if (creatingConversionRequests.has(lockKey)) {
                 return interaction.editReply(
-                    'روم طلبات التحويل غير موجود أو غير متاح للبوت.'
+                    'طلبك قيد الإرسال بالفعل، انتظر قليلاً.'
                 );
             }
 
-            const request = {
-                id: interaction.id,
-                guildId: guild.id,
-                userId: interaction.user.id,
-                amount,
-                status: 'pending',
-                createdAt: Date.now(),
-                reviewedBy: null,
-                reviewedAt: null
-            };
-
-            conversionRequests.push(request);
+            creatingConversionRequests.add(lockKey);
 
             try {
-                await requestChannel.send({
+                const amount = interaction.options.getInteger('المبلغ', true);
+
+                if (!Number.isSafeInteger(amount) || amount <= 0) {
+                    return interaction.editReply('المبلغ غير صالح.');
+                }
+
+                const currentBalance = getBalance(
+                    guild.id,
+                    interaction.user.id
+                );
+
+                if (currentBalance < amount) {
+                    return interaction.editReply(
+                        'رصيد MAGMA الخاص بك لا يكفي لهذا التحويل.'
+                    );
+                }
+
+                const existingRequest = conversionRequests.find(
+                    request =>
+                        request.guildId === guild.id &&
+                        request.userId === interaction.user.id &&
+                        request.status === 'pending'
+                );
+
+                if (existingRequest) {
+                    return interaction.editReply(
+                        'لديك طلب تحويل قيد المراجعة بالفعل. انتظر حتى تتم معالجته.'
+                    );
+                }
+
+                const requestChannel = await client.channels.fetch(
+                    CONVERSION_REQUEST_CHANNEL_ID
+                ).catch(() => null);
+
+                if (
+                    !requestChannel ||
+                    !requestChannel.isTextBased() ||
+                    requestChannel.guildId !== guild.id
+                ) {
+                    return interaction.editReply(
+                        'روم طلبات التحويل غير موجود أو غير متاح للبوت.'
+                    );
+                }
+
+                const request = {
+                    id: interaction.id,
+                    guildId: guild.id,
+                    userId: interaction.user.id,
+                    amount,
+                    status: 'pending',
+                    createdAt: Date.now(),
+                    reviewedBy: null,
+                    reviewedAt: null
+                };
+
+                const sentMessage = await requestChannel.send({
                     embeds: [makeConversionEmbed(request)],
                     components: [makeConversionButtons(request)]
                 });
 
-                await savePersistentData();
+                request.channelId = sentMessage.channel.id;
+                request.messageId = sentMessage.id;
 
-            } catch (error) {
-                conversionRequests = conversionRequests.filter(
-                    item => item.id !== request.id
-                );
+                conversionRequests.push(request);
 
-                economy.conversionRequests = conversionRequests;
+                try {
+                    await savePersistentData();
+                } catch (error) {
+                    conversionRequests = conversionRequests.filter(
+                        item => item.id !== request.id
+                    );
 
-                console.error('Conversion request error:', error);
+                    economy.conversionRequests = conversionRequests;
+
+                    await sentMessage.delete().catch(() => {});
+
+                    console.error('Conversion request save error:', error);
+
+                    return interaction.editReply(
+                        'تم إنشاء الطلب مؤقتاً لكن تعذر حفظه. حاول مرة ثانية.'
+                    );
+                }
 
                 return interaction.editReply(
-                    'تعذر إرسال طلب التحويل. حاول مرة ثانية.'
+                    `تم إرسال طلب التحويل للإدارة بنجاح.\n` +
+                    `المبلغ: **${formatMoney(amount)} MAGMA**\n` +
+                    `المقابل: **${formatMoney(amount / 2)} ProBot Credits**\n` +
+                    'انتظر مراجعة الإدارة.'
                 );
-            }
 
-            return interaction.editReply(
-                `تم إرسال طلب التحويل للإدارة بنجاح.\n` +
-                `المبلغ: **${formatMoney(amount)} MAGMA**\n` +
-                `المقابل: **${formatMoney(amount / 2)} ProBot Credits**\n` +
-                'انتظر مراجعة الإدارة.'
-            );
+            } catch (error) {
+                console.error('MAGMA CONVERSION ERROR:', error);
+
+                return interaction.editReply(
+                    'حدث خطأ أثناء إرسال طلب التحويل. راجع سجلات البوت.'
+                ).catch(() => {});
+
+            } finally {
+                creatingConversionRequests.delete(lockKey);
+            }
         }
 
         // ==========================================
@@ -1841,6 +1878,7 @@ client.on(Events.InteractionCreate, async interaction => {
         }
     }
 });
+
 // ==========================================
 // MAGMA SYSTEM | AI CHAT
 // ==========================================
@@ -1867,7 +1905,6 @@ client.on(Events.MessageCreate, async message => {
             repliedToBot = repliedMessage?.author.id === client.user.id;
         }
 
-        // لا يرد إلا عند المنشن أو الرد على رسالة البوت
         if (!mentioned && !repliedToBot) return;
 
         const content = message.content
