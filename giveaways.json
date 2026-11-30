@@ -27,10 +27,15 @@
       "1524893103217971291",
       "1452003946276196413"
     ],
-    "winners": [],
-    "payouts": {},
-    "rewardDistributed": false,
-    "ended": false,
-    "messageId": "1577005812595822663"
+    "winners": [
+      "1452003946276196413"
+    ],
+    "payouts": {
+      "1452003946276196413": 50000000
+    },
+    "rewardDistributed": true,
+    "ended": true,
+    "messageId": "1577005812595822663",
+    "endedAt": 1796058185979
   }
 ]
