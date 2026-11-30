@@ -30,10 +30,10 @@
       "guildId": "1555559608460779522",
       "userId": "1506721819430879232",
       "amount": 40000000,
-      "status": "pending",
+      "status": "rejected",
       "createdAt": 1796040045533,
-      "reviewedBy": null,
-      "reviewedAt": null
+      "reviewedBy": "1512913800968409283",
+      "reviewedAt": 1796064604439
     },
     {
       "id": "1577007610723434608",
