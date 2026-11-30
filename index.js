@@ -387,7 +387,6 @@ async function handleConversionButton(interaction) {
                 'تم رفض طلب التحويل دون خصم أي رصيد.'
             );
         }
-
     } finally {
         handlingConversions.delete(requestId);
     }
@@ -400,30 +399,31 @@ async function handleConversionButton(interaction) {
 const finishingGiveaways = new Set();
 
 function makeGiveawayEmbed(giveaway, ended = false) {
-    let description;
+    const prize = formatMoney(giveaway.prizeAmount || 0);
 
-    if (ended) {
-        description =
-            `**الجائزة:** ${giveaway.prize}\n` +
-            `**عدد المشاركين:** ${giveaway.participants.length}\n` +
-            `**الفائزون:** ${
-                giveaway.winners?.length
-                    ? giveaway.winners.map(id => `<@${id}>`).join('، ')
-                    : 'لا يوجد فائزون'
-            }`;
-    } else {
-        description =
-            `**الجائزة:** ${giveaway.prize}\n` +
-            `**عدد الفائزين:** ${giveaway.winnerCount}\n` +
-            `**ينتهي:** <t:${Math.floor(giveaway.endsAt / 1000)}:R>\n` +
-            `**المشاركون:** ${giveaway.participants.length}`;
-    }
+    const description = ended
+        ? `**الجائزة الإجمالية:** ${prize} MAGMA\n` +
+          `**عدد المشاركين:** ${giveaway.participants.length}\n` +
+          `**الفائزون:** ${
+              giveaway.winners?.length
+                  ? giveaway.winners.map(id => `<@${id}>`).join('، ')
+                  : 'لا يوجد فائزون'
+          }\n` +
+          `**حالة التوزيع:** ${
+              giveaway.rewardDistributed ? 'تم توزيع الجوائز' : 'لم يتم التوزيع'
+          }`
+        : `**الجائزة:** ${prize} MAGMA\n` +
+          `**عدد الفائزين:** ${giveaway.winnerCount}\n` +
+          `**ينتهي:** <t:${Math.floor(giveaway.endsAt / 1000)}:R>\n` +
+          `**المشاركون:** ${giveaway.participants.length}`;
 
     return new EmbedBuilder()
         .setColor(ended ? 0x777777 : 0x2ECC71)
         .setTitle(ended ? 'انتهى القيفواي' : 'قيفواي MAGMA')
         .setDescription(description)
-        .setFooter({ text: `Giveaway ID: ${giveaway.messageId || 'جاري الإنشاء'}` })
+        .setFooter({
+            text: `Giveaway ID: ${giveaway.messageId || 'جاري الإنشاء'}`
+        })
         .setTimestamp();
 }
 
@@ -443,23 +443,71 @@ async function finishGiveaway(giveaway) {
 
     finishingGiveaways.add(giveaway.messageId);
 
+    const oldWinners = [...(giveaway.winners || [])];
+    const oldEnded = giveaway.ended;
+    const oldDistributed = giveaway.rewardDistributed;
+    const oldPayouts = giveaway.payouts
+        ? { ...giveaway.payouts }
+        : {};
+
+    const changedBalances = [];
+
     try {
-        const participants = [...giveaway.participants];
+        const participants = [...new Set(giveaway.participants || [])];
 
         for (let i = participants.length - 1; i > 0; i--) {
             const j = Math.floor(Math.random() * (i + 1));
-            [participants[i], participants[j]] = [
-                participants[j],
-                participants[i]
-            ];
+            [participants[i], participants[j]] =
+                [participants[j], participants[i]];
         }
 
-        giveaway.winners = participants.slice(
+        const winners = participants.slice(
             0,
             Math.min(giveaway.winnerCount, participants.length)
         );
 
+        giveaway.winners = winners;
+        giveaway.payouts = {};
+
+        const totalPrize = Math.max(
+            0,
+            Math.floor(Number(giveaway.prizeAmount) || 0)
+        );
+
+        if (winners.length > 0 && totalPrize > 0) {
+            const baseShare = Math.floor(totalPrize / winners.length);
+            let remainder = totalPrize % winners.length;
+
+            for (const winnerId of winners) {
+                const amount = baseShare + (remainder > 0 ? 1 : 0);
+
+                if (remainder > 0) remainder--;
+
+                const oldBalance = getBalance(
+                    giveaway.guildId,
+                    winnerId
+                );
+
+                changedBalances.push({
+                    userId: winnerId,
+                    oldBalance
+                });
+
+                setBalance(
+                    giveaway.guildId,
+                    winnerId,
+                    oldBalance + amount
+                );
+
+                giveaway.payouts[winnerId] = amount;
+            }
+        }
+
         giveaway.ended = true;
+        giveaway.rewardDistributed = true;
+        giveaway.endedAt = Date.now();
+
+        await savePersistentData();
 
         const channel = await client.channels.fetch(
             giveaway.channelId
@@ -475,25 +523,40 @@ async function finishGiveaway(giveaway) {
                     embeds: [makeGiveawayEmbed(giveaway, true)],
                     components: [makeGiveawayButton(giveaway, true)]
                 }).catch(console.error);
+            }
 
-                if (giveaway.winners.length > 0) {
-                    await channel.send({
-                        content:
-                            `مبروك للفائزين: ${giveaway.winners.map(id => `<@${id}>`).join('، ')}\n` +
-                            `الجائزة: **${giveaway.prize}**`,
-                        allowedMentions: {
-                            users: giveaway.winners
-                        }
-                    }).catch(console.error);
-                } else {
-                    await channel.send(
-                        `انتهى القيفواي **${giveaway.prize}** ولم يشارك أحد.`
-                    ).catch(console.error);
-                }
+            if (winners.length > 0) {
+                const winnerText = winners.map(id =>
+                    `<@${id}> — **${formatMoney(giveaway.payouts[id])} MAGMA**`
+                ).join('\n');
+
+                await channel.send({
+                    content:
+                        `انتهى القيفواي! مبروك للفائزين:\n${winnerText}\n` +
+                        `**إجمالي الجائزة:** ${formatMoney(totalPrize)} MAGMA`,
+                    allowedMentions: { users: winners }
+                }).catch(console.error);
+            } else {
+                await channel.send(
+                    'انتهى القيفواي ولم يشارك أحد، لذلك لم يتم توزيع الجائزة.'
+                ).catch(() => {});
             }
         }
+    } catch (error) {
+        for (const item of changedBalances) {
+            setBalance(
+                giveaway.guildId,
+                item.userId,
+                item.oldBalance
+            );
+        }
 
-        await savePersistentData();
+        giveaway.winners = oldWinners;
+        giveaway.ended = oldEnded;
+        giveaway.rewardDistributed = oldDistributed;
+        giveaway.payouts = oldPayouts;
+
+        console.error('Giveaway finish error:', error);
     } finally {
         finishingGiveaways.delete(giveaway.messageId);
     }
@@ -538,7 +601,20 @@ async function handleGiveawayButton(interaction) {
 
     giveaway.participants.push(interaction.user.id);
 
-    await savePersistentData();
+    try {
+        await savePersistentData();
+    } catch (error) {
+        giveaway.participants = giveaway.participants.filter(
+            id => id !== interaction.user.id
+        );
+
+        console.error('Giveaway participation save error:', error);
+
+        return interaction.reply({
+            content: 'تعذر حفظ مشاركتك، حاول مرة ثانية.',
+            ephemeral: true
+        });
+    }
 
     await interaction.reply({
         content: 'تم تسجيل مشاركتك بالقيفواي بنجاح.',
@@ -854,8 +930,13 @@ client.on(Events.InteractionCreate, async interaction => {
             const target = interaction.options.getUser('عضو', true);
             const amount = interaction.options.getInteger('المبلغ', true);
 
-            if (target.bot || target.id === interaction.user.id) {
-                return reply(interaction, 'لا يمكنك تحويل MAGMA لهذا العضو.');
+            if (
+                !Number.isSafeInteger(amount) ||
+                amount <= 0 ||
+                target.bot ||
+                target.id === interaction.user.id
+            ) {
+                return reply(interaction, 'معلومات التحويل غير صالحة.');
             }
 
             const senderBalance = getBalance(
@@ -867,19 +948,21 @@ client.on(Events.InteractionCreate, async interaction => {
                 return reply(interaction, 'رصيدك لا يكفي لإتمام التحويل.');
             }
 
-            setBalance(
-                guild.id,
-                interaction.user.id,
-                senderBalance - amount
-            );
+            const oldSender = senderBalance;
+            const oldTarget = getBalance(guild.id, target.id);
 
-            setBalance(
-                guild.id,
-                target.id,
-                getBalance(guild.id, target.id) + amount
-            );
+            setBalance(guild.id, interaction.user.id, oldSender - amount);
+            setBalance(guild.id, target.id, oldTarget + amount);
 
-            await savePersistentData();
+            try {
+                await savePersistentData();
+            } catch (error) {
+                setBalance(guild.id, interaction.user.id, oldSender);
+                setBalance(guild.id, target.id, oldTarget);
+                console.error('Currency transfer save error:', error);
+
+                return reply(interaction, 'تعذر حفظ التحويل. حاول مرة ثانية.');
+            }
 
             return reply(
                 interaction,
@@ -919,8 +1002,8 @@ client.on(Events.InteractionCreate, async interaction => {
             const target = interaction.options.getUser('عضو', true);
             const amount = interaction.options.getInteger('المبلغ', true);
 
-            if (target.bot) {
-                return reply(interaction, 'لا يمكن تعديل رصيد البوتات.');
+            if (target.bot || !Number.isSafeInteger(amount) || amount <= 0) {
+                return reply(interaction, 'العضو أو المبلغ غير صالح.');
             }
 
             const current = getBalance(guild.id, target.id);
@@ -938,7 +1021,14 @@ client.on(Events.InteractionCreate, async interaction => {
 
             setBalance(guild.id, target.id, next);
 
-            await savePersistentData();
+            try {
+                await savePersistentData();
+            } catch (error) {
+                setBalance(guild.id, target.id, current);
+                console.error('Balance update error:', error);
+
+                return reply(interaction, 'تعذر حفظ تعديل الرصيد.');
+            }
 
             return reply(
                 interaction,
@@ -950,11 +1040,14 @@ client.on(Events.InteractionCreate, async interaction => {
 
         if (name === 'حساب_بروبوت') {
             const amount = interaction.options.getInteger('المبلغ', true);
-            const result = amount / 2;
+
+            if (!Number.isSafeInteger(amount) || amount <= 0) {
+                return reply(interaction, 'المبلغ غير صالح.');
+            }
 
             return reply(
                 interaction,
-                `**${formatMoney(amount)} MAGMA** تساوي **${formatMoney(result)} ProBot Credits**.`
+                `**${formatMoney(amount)} MAGMA** تساوي **${formatMoney(amount / 2)} ProBot Credits**.`
             );
         }
 
@@ -963,7 +1056,6 @@ client.on(Events.InteractionCreate, async interaction => {
         // ==========================================
 
         if (name === 'تحويل_بروبوت') {
-            // الرد مباشرة حتى لا تنتهي مهلة Discord
             await interaction.deferReply({ ephemeral: true });
 
             const lockKey = `${guild.id}:${interaction.user.id}`;
@@ -1066,14 +1158,12 @@ client.on(Events.InteractionCreate, async interaction => {
                     `المقابل: **${formatMoney(amount / 2)} ProBot Credits**\n` +
                     'انتظر مراجعة الإدارة.'
                 );
-
             } catch (error) {
                 console.error('MAGMA CONVERSION ERROR:', error);
 
                 return interaction.editReply(
                     'حدث خطأ أثناء إرسال طلب التحويل. راجع سجلات البوت.'
                 ).catch(() => {});
-
             } finally {
                 creatingConversionRequests.delete(lockKey);
             }
@@ -1088,9 +1178,21 @@ client.on(Events.InteractionCreate, async interaction => {
                 return reply(interaction, 'إنشاء القيفواي متاح للإدارة فقط.');
             }
 
-            const prize = interaction.options.getString('الجائزة', true);
+            const prizeAmount = interaction.options.getInteger('المبلغ', true);
             const minutes = interaction.options.getInteger('المدة', true);
             const winnerCount = interaction.options.getInteger('الفائزين', true);
+
+            if (
+                !Number.isSafeInteger(prizeAmount) ||
+                prizeAmount <= 0 ||
+                minutes <= 0 ||
+                winnerCount <= 0
+            ) {
+                return reply(
+                    interaction,
+                    'تأكد من أن المبلغ والمدة وعدد الفائزين أكبر من صفر.'
+                );
+            }
 
             await interaction.deferReply({ ephemeral: true });
 
@@ -1098,11 +1200,13 @@ client.on(Events.InteractionCreate, async interaction => {
                 guildId: guild.id,
                 channelId: interaction.channelId,
                 hostId: interaction.user.id,
-                prize,
+                prizeAmount,
                 winnerCount,
                 endsAt: Date.now() + minutes * 60 * 1000,
                 participants: [],
                 winners: [],
+                payouts: {},
+                rewardDistributed: false,
                 ended: false,
                 messageId: null
             };
@@ -1123,15 +1227,32 @@ client.on(Events.InteractionCreate, async interaction => {
             giveaway.messageId = message.id;
             giveaways.push(giveaway);
 
-            await message.edit({
-                embeds: [makeGiveawayEmbed(giveaway)],
-                components: [makeGiveawayButton(giveaway)]
-            });
+            try {
+                await message.edit({
+                    embeds: [makeGiveawayEmbed(giveaway)],
+                    components: [makeGiveawayButton(giveaway)]
+                });
 
-            await savePersistentData();
+                await savePersistentData();
+            } catch (error) {
+                giveaways = giveaways.filter(
+                    item => item.messageId !== message.id
+                );
+
+                await message.delete().catch(() => {});
+
+                console.error('Giveaway creation error:', error);
+
+                return interaction.editReply(
+                    'تعذر حفظ القيفواي. حاول مرة ثانية.'
+                );
+            }
 
             return interaction.editReply(
-                `تم إنشاء القيفواي بنجاح.\nمعرف القيفواي: \`${message.id}\``
+                `تم إنشاء القيفواي بنجاح.\n` +
+                `الجائزة: **${formatMoney(prizeAmount)} MAGMA**\n` +
+                `عدد الفائزين: **${winnerCount}**\n` +
+                `معرف القيفواي: \`${message.id}\``
             );
         }
 
@@ -1153,7 +1274,12 @@ client.on(Events.InteractionCreate, async interaction => {
 
             await finishGiveaway(giveaway);
 
-            return reply(interaction, 'تم إنهاء القيفواي.');
+            return reply(
+                interaction,
+                giveaway.ended
+                    ? 'تم إنهاء القيفواي وتوزيع الجوائز.'
+                    : 'تعذر إنهاء القيفواي. راجع سجلات البوت.'
+            );
         }
 
         if (name === 'اعادة_سحب') {
@@ -1168,11 +1294,14 @@ client.on(Events.InteractionCreate, async interaction => {
                     item.guildId === guild.id
             );
 
-            if (!giveaway || !giveaway.ended) {
-                return reply(interaction, 'القيفواي غير موجود أو لم ينتهِ بعد.');
+            if (!giveaway || !giveaway.ended || !giveaway.rewardDistributed) {
+                return reply(
+                    interaction,
+                    'القيفواي غير موجود أو لم يتم توزيع جائزته.'
+                );
             }
 
-            const previousWinners = giveaway.winners || [];
+            const previousWinners = [...(giveaway.winners || [])];
 
             const eligible = giveaway.participants.filter(
                 userId => !previousWinners.includes(userId)
@@ -1185,837 +1314,105 @@ client.on(Events.InteractionCreate, async interaction => {
                 );
             }
 
+            const oldWinner = previousWinners[previousWinners.length - 1];
+
+            if (!oldWinner) {
+                return reply(interaction, 'لا يوجد فائز سابق لاستبداله.');
+            }
+
+            const oldAmount = Number(giveaway.payouts?.[oldWinner] || 0);
+
+            if (oldAmount <= 0) {
+                return reply(interaction, 'تعذر تحديد حصة الفائز السابق.');
+            }
+
+            const oldBalance = getBalance(guild.id, oldWinner);
+
+            if (oldBalance < oldAmount) {
+                return reply(
+                    interaction,
+                    'لا يمكن إعادة السحب؛ الفائز السابق لم يعد يملك كامل حصته من الجائزة.'
+                );
+            }
+
             const winner = eligible[
                 Math.floor(Math.random() * eligible.length)
             ];
 
-            giveaway.winners = [...previousWinners, winner];
+            const newBalance = getBalance(guild.id, winner);
 
-            await savePersistentData();
+            const oldWinners = [...giveaway.winners];
+            const oldPayouts = { ...giveaway.payouts };
+
+            setBalance(guild.id, oldWinner, oldBalance - oldAmount);
+            setBalance(guild.id, winner, newBalance + oldAmount);
+
+            giveaway.winners = previousWinners.slice(0, -1).concat(winner);
+
+            delete giveaway.payouts[oldWinner];
+            giveaway.payouts[winner] = oldAmount;
+
+            try {
+                await savePersistentData();
+            } catch (error) {
+                setBalance(guild.id, oldWinner, oldBalance);
+                setBalance(guild.id, winner, newBalance);
+
+                giveaway.winners = oldWinners;
+                giveaway.payouts = oldPayouts;
+
+                console.error('Giveaway reroll save error:', error);
+
+                return reply(
+                    interaction,
+                    'تعذر حفظ إعادة السحب. لم يتم اعتماد التغيير.'
+                );
+            }
 
             const channel = await client.channels.fetch(
                 giveaway.channelId
             ).catch(() => null);
 
             if (channel && channel.isTextBased()) {
+                const message = await channel.messages.fetch(
+                    giveaway.messageId
+                ).catch(() => null);
+
+                if (message) {
+                    await message.edit({
+                        embeds: [makeGiveawayEmbed(giveaway, true)],
+                        components: [makeGiveawayButton(giveaway, true)]
+                    }).catch(() => {});
+                }
+
                 await channel.send({
                     content:
-                        `تمت إعادة السحب! الفائز الجديد: <@${winner}>\n` +
-                        `الجائزة: **${giveaway.prize}**`,
+                        `تمت إعادة السحب!\n` +
+                        `الفائز الجديد: <@${winner}>\n` +
+                        `الجائزة المحولة: **${formatMoney(oldAmount)} MAGMA**`,
                     allowedMentions: { users: [winner] }
                 }).catch(() => {});
             }
 
             return reply(
                 interaction,
-                `الفائز الجديد: <@${winner}>`
+                `الفائز الجديد: <@${winner}>\nتم تحويل حصته: **${formatMoney(oldAmount)} MAGMA**`
             );
         }
-
-        const botMember = guild.members.me;
-        const reason = interaction.options.getString('السبب') || 'بدون سبب';
-
-        // ==========================================
-        // GENERAL COMMANDS
-        // ==========================================
-
-        if (name === 'بنق') {
-            return reply(
-                interaction,
-                `سرعة استجابة MAGMA SYSTEM: ${client.ws.ping}ms`
-            );
-        }
-
-        if (name === 'مساعدة') {
-            return reply(
-                interaction,
-                '**MAGMA SYSTEM — قائمة الأوامر**\n' +
-                'الإدارة: تحذير، طرد، حظر، فك_الحظر، مهلة، ازالة_المهلة، مسح، قفل، فتح، تبطيء\n' +
-                'الحماية: الحماية، اعدادات_الحماية، منع_الروابط، منع_السبام، القائمة_البيضاء، ازالة_البيضاء، سجل_الحماية، حالة_الحماية\n' +
-                'التكت: اعداد_التكت، اغلاق_التكت، استلام_التكت، اضافة_عضو، حذف_عضو\n' +
-                'متقدم: اعلان، رسالة_خاصة، تعيين_رتبة، ازالة_رتبة، تعيين_روم، نسخ_الاعدادات، احصائيات_النظام\n' +
-                'الأعضاء: ملفي، معلومات_عضو، صورة_عضو، بنر_عضو، اقتراح\n' +
-                'المعلومات: مساعدة، بنق، معلومات_السيرفر، معلومات_البوت، عدد_الاعضاء\n' +
-                'العملة: رصيدي، تحويل، توب_ماغما، اضافة_ماغما، سحب_ماغما، حساب_بروبوت، تحويل_بروبوت\n' +
-                'القيفواي: قيفواي، انهاء_قيفواي، اعادة_سحب'
-            );
-        }
-
-        if (name === 'معلومات_البوت') {
-            return reply(
-                interaction,
-                `**MAGMA SYSTEM**\nالسيرفرات: ${client.guilds.cache.size}\nعدد الأوامر: 49\nمدة التشغيل: ${Math.floor(client.uptime / 1000)} ثانية`
-            );
-        }
-
-        if (name === 'معلومات_السيرفر') {
-            return reply(
-                interaction,
-                `**${guild.name}**\nالأعضاء: ${guild.memberCount}\nالمالك: <@${guild.ownerId}>\nتاريخ الإنشاء: <t:${Math.floor(guild.createdTimestamp / 1000)}:D>`
-            );
-        }
-
-        if (name === 'عدد_الاعضاء') {
-            return reply(
-                interaction,
-                `عدد أعضاء السيرفر: ${guild.memberCount}`
-            );
-        }
-
-        // ==========================================
-        // MEMBER COMMANDS
-        // ==========================================
-
-        if (name === 'ملفي' || name === 'معلومات_عضو') {
-            const member = name === 'ملفي'
-                ? await guild.members.fetch(interaction.user.id)
-                : await getMember(interaction);
-
-            if (!member) return reply(interaction, 'ما لقيت العضو.');
-
-            const embed = new EmbedBuilder()
-                .setColor(0x5865f2)
-                .setTitle(`ملف ${member.user.username}`)
-                .setThumbnail(member.user.displayAvatarURL())
-                .addFields(
-                    { name: 'الاسم', value: member.user.tag },
-                    { name: 'المعرف', value: member.id },
-                    {
-                        name: 'تاريخ إنشاء الحساب',
-                        value: `<t:${Math.floor(member.user.createdTimestamp / 1000)}:D>`
-                    },
-                    {
-                        name: 'تاريخ دخول السيرفر',
-                        value: member.joinedTimestamp
-                            ? `<t:${Math.floor(member.joinedTimestamp / 1000)}:D>`
-                            : 'غير معروف'
-                    }
-                );
-
-            return interaction.reply({
-                embeds: [embed],
-                ephemeral: true
-            });
-        }
-
-        if (name === 'صورة_عضو') {
-            const user = interaction.options.getUser('عضو') || interaction.user;
-
-            return reply(
-                interaction,
-                user.displayAvatarURL({ size: 1024 })
-            );
-        }
-
-        if (name === 'بنر_عضو') {
-            const user = await client.users.fetch(
-                interaction.options.getUser('عضو')?.id || interaction.user.id,
-                { force: true }
-            );
-
-            return reply(
-                interaction,
-                user.bannerURL({ size: 1024 }) || 'هذا الحساب ما عنده بنر.'
-            );
-        }
-
-        if (name === 'اقتراح') {
-            const suggestion = interaction.options.getString('النص');
-            const targetId = systemChannels.get(guild.id)?.get('اقتراح');
-            const target = client.channels.cache.get(targetId) || interaction.channel;
-
-            const embed = new EmbedBuilder()
-                .setTitle('اقتراح جديد')
-                .setDescription(suggestion)
-                .setFooter({ text: `مقدم الاقتراح: ${interaction.user.tag}` })
-                .setColor(0xf1c40f)
-                .setTimestamp();
-
-            await target.send({ embeds: [embed] });
-
-            return reply(
-                interaction,
-                'تم إرسال اقتراحك، شكراً لمشاركتك.'
-            );
-        }
-
-        // ==========================================
-        // MODERATION COMMANDS
-        // ==========================================
-
-        const moderationCommands = [
-            'تحذير',
-            'طرد',
-            'حظر',
-            'فك_الحظر',
-            'مهلة',
-            'ازالة_المهلة',
-            'مسح',
-            'قفل',
-            'فتح',
-            'تبطيء'
-        ];
-
-        if (moderationCommands.includes(name)) {
-            if (!hasPermission(interaction, PermissionFlagsBits.ManageGuild)) {
-                return reply(
-                    interaction,
-                    'ما عندك صلاحية استخدام أوامر الإدارة.'
-                );
-            }
-
-            if (name === 'تحذير') {
-                const member = await getMember(interaction);
-
-                if (!member) return reply(interaction, 'العضو غير موجود.');
-
-                await logAction(
-                    interaction,
-                    'تحذير',
-                    member.user.tag,
-                    reason
-                );
-
-                return reply(
-                    interaction,
-                    `تم تسجيل تحذير على ${member.user.tag}. السبب: ${reason}`
-                );
-            }
-
-            if (name === 'طرد' || name === 'حظر') {
-                const member = await getMember(interaction);
-
-                if (!member) return reply(interaction, 'العضو غير موجود.');
-
-                if (
-                    member.id === interaction.user.id ||
-                    member.id === client.user.id
-                ) {
-                    return reply(
-                        interaction,
-                        'لا يمكن تنفيذ الأمر على هذا العضو.'
-                    );
-                }
-
-                if (
-                    member.roles.highest.position >=
-                    interaction.member.roles.highest.position
-                ) {
-                    return reply(
-                        interaction,
-                        'رتبة العضو أعلى من رتبتك أو مساوية لها.'
-                    );
-                }
-
-                if (name === 'طرد') {
-                    if (!botMember.permissions.has(PermissionFlagsBits.KickMembers)) {
-                        return reply(interaction, 'البوت يحتاج صلاحية طرد الأعضاء.');
-                    }
-
-                    await member.kick(reason);
-                } else {
-                    if (!botMember.permissions.has(PermissionFlagsBits.BanMembers)) {
-                        return reply(interaction, 'البوت يحتاج صلاحية حظر الأعضاء.');
-                    }
-
-                    await member.ban({ reason });
-                }
-
-                await logAction(
-                    interaction,
-                    name,
-                    member.user.tag,
-                    reason
-                );
-
-                return reply(
-                    interaction,
-                    `تم ${name} العضو ${member.user.tag}.`
-                );
-            }
-
-            if (name === 'فك_الحظر') {
-                const id = interaction.options.getString('معرف');
-
-                if (!botMember.permissions.has(PermissionFlagsBits.BanMembers)) {
-                    return reply(interaction, 'البوت يحتاج صلاحية فك الحظر.');
-                }
-
-                await guild.members.unban(id, reason);
-
-                return reply(interaction, `تم فك الحظر عن ${id}.`);
-            }
-
-            if (name === 'مهلة') {
-                const member = await getMember(interaction);
-                const minutes = interaction.options.getInteger('الدقائق');
-
-                if (!member) return reply(interaction, 'العضو غير موجود.');
-
-                if (!botMember.permissions.has(PermissionFlagsBits.ModerateMembers)) {
-                    return reply(interaction, 'البوت يحتاج صلاحية Timeout Members.');
-                }
-
-                await member.timeout(minutes * 60 * 1000, reason);
-
-                await logAction(
-                    interaction,
-                    'مهلة',
-                    member.user.tag,
-                    reason
-                );
-
-                return reply(
-                    interaction,
-                    `تم إعطاء ${member.user.tag} مهلة ${minutes} دقيقة.`
-                );
-            }
-
-            if (name === 'ازالة_المهلة') {
-                const member = await getMember(interaction);
-
-                if (!member) return reply(interaction, 'العضو غير موجود.');
-
-                await member.timeout(null);
-
-                return reply(
-                    interaction,
-                    `تمت إزالة المهلة عن ${member.user.tag}.`
-                );
-            }
-
-            if (name === 'مسح') {
-                const amount = interaction.options.getInteger('العدد');
-
-                if (!botMember.permissions.has(PermissionFlagsBits.ManageMessages)) {
-                    return reply(interaction, 'البوت يحتاج صلاحية إدارة الرسائل.');
-                }
-
-                const deleted = await interaction.channel.bulkDelete(amount, true);
-
-                return reply(
-                    interaction,
-                    `تم مسح ${deleted.size} رسالة.`
-                );
-            }
-
-            if (name === 'قفل' || name === 'فتح') {
-                if (!botMember.permissions.has(PermissionFlagsBits.ManageChannels)) {
-                    return reply(interaction, 'البوت يحتاج صلاحية إدارة القنوات.');
-                }
-
-                await interaction.channel.permissionOverwrites.edit(
-                    guild.roles.everyone,
-                    { SendMessages: name === 'فتح' ? null : false }
-                );
-
-                return reply(
-                    interaction,
-                    name === 'قفل' ? 'تم قفل الروم.' : 'تم فتح الروم.'
-                );
-            }
-
-            if (name === 'تبطيء') {
-                const seconds = interaction.options.getInteger('الثواني');
-
-                await interaction.channel.setRateLimitPerUser(seconds);
-
-                return reply(
-                    interaction,
-                    `تم ضبط التبطيء على ${seconds} ثانية.`
-                );
-            }
-        }
-
-        // ==========================================
-        // SECURITY COMMANDS
-        // ==========================================
-
-        if ([
-            'الحماية',
-            'اعدادات_الحماية',
-            'منع_الروابط',
-            'منع_السبام',
-            'القائمة_البيضاء',
-            'ازالة_البيضاء',
-            'سجل_الحماية',
-            'حالة_الحماية'
-        ].includes(name)) {
-            if (!hasPermission(interaction, PermissionFlagsBits.ManageGuild)) {
-                return reply(
-                    interaction,
-                    'ما عندك صلاحية إدارة إعدادات الحماية.'
-                );
-            }
-
-            const config = getSecurity(guild.id);
-
-            if (name === 'الحماية') {
-                config.enabled = interaction.options.getBoolean('تشغيل');
-
-                return reply(
-                    interaction,
-                    `تم ${config.enabled ? 'تشغيل' : 'إيقاف'} نظام الحماية.`
-                );
-            }
-
-            if (name === 'منع_الروابط') {
-                config.links = interaction.options.getBoolean('تشغيل');
-
-                return reply(
-                    interaction,
-                    `منع الروابط: ${config.links ? 'مفعل' : 'متوقف'}.`
-                );
-            }
-
-            if (name === 'منع_السبام') {
-                config.spam = interaction.options.getBoolean('تشغيل');
-
-                return reply(
-                    interaction,
-                    `منع السبام: ${config.spam ? 'مفعل' : 'متوقف'}.`
-                );
-            }
-
-            if (name === 'القائمة_البيضاء') {
-                const user = interaction.options.getUser('عضو');
-
-                getWhitelist(guild.id).add(user.id);
-
-                return reply(
-                    interaction,
-                    `تمت إضافة ${user.tag} للقائمة البيضاء.`
-                );
-            }
-
-            if (name === 'ازالة_البيضاء') {
-                const user = interaction.options.getUser('عضو');
-
-                getWhitelist(guild.id).delete(user.id);
-
-                return reply(
-                    interaction,
-                    `تمت إزالة ${user.tag} من القائمة البيضاء.`
-                );
-            }
-
-            if (name === 'سجل_الحماية') {
-                const logs = securityLogs.get(guild.id) || [];
-
-                return reply(
-                    interaction,
-                    logs.length ? logs.join('\n') : 'لا يوجد سجل حماية بعد.'
-                );
-            }
-
-            if (name === 'حالة_الحماية' || name === 'اعدادات_الحماية') {
-                return reply(
-                    interaction,
-                    `**حالة الحماية**\nالنظام: ${config.enabled ? 'يعمل' : 'متوقف'}\n` +
-                    `منع الروابط: ${config.links ? 'مفعل' : 'متوقف'}\n` +
-                    `منع السبام: ${config.spam ? 'مفعل' : 'متوقف'}\n` +
-                    `القائمة البيضاء: ${getWhitelist(guild.id).size} عضو`
-                );
-            }
-        }
-
-        // ==========================================
-        // TICKET COMMANDS
-        // ==========================================
-
-        if ([
-            'اعداد_التكت',
-            'اغلاق_التكت',
-            'استلام_التكت',
-            'اضافة_عضو',
-            'حذف_عضو'
-        ].includes(name)) {
-            if (name === 'اعداد_التكت') {
-                if (!hasPermission(interaction, PermissionFlagsBits.ManageChannels)) {
-                    return reply(interaction, 'تحتاج صلاحية إدارة القنوات.');
-                }
-
-                const panelChannel = interaction.options.getChannel('روم');
-                const supportRole = interaction.options.getRole('رتبة');
-
-                ticketSettings.set(guild.id, {
-                    roleId: supportRole.id,
-                    categoryId: panelChannel.parentId
-                });
-
-                const row = new ActionRowBuilder().addComponents(
-                    new ButtonBuilder()
-                        .setCustomId('magma_ticket_open')
-                        .setLabel('فتح تكت')
-                        .setStyle(ButtonStyle.Primary)
-                );
-
-                await panelChannel.send({
-                    embeds: [
-                        new EmbedBuilder()
-                            .setTitle('MAGMA SYSTEM | الدعم الفني')
-                            .setDescription(
-                                'اضغط الزر بالأسفل لفتح تكت والتواصل مع فريق الدعم.'
-                            )
-                            .setColor(0x5865f2)
-                    ],
-                    components: [row]
-                });
-
-                return reply(interaction, 'تم إعداد لوحة التكت بنجاح.');
-            }
-
-            if (name === 'اغلاق_التكت') {
-                const owner = ticketOwners.get(interaction.channel.id);
-
-                if (
-                    owner !== interaction.user.id &&
-                    !hasPermission(interaction, PermissionFlagsBits.ManageChannels)
-                ) {
-                    return reply(
-                        interaction,
-                        'هذا الأمر لصاحب التكت أو الإدارة.'
-                    );
-                }
-
-                await reply(
-                    interaction,
-                    'سيتم حذف التكت بعد 3 ثوانٍ.'
-                );
-
-                setTimeout(
-                    () => interaction.channel.delete().catch(() => {}),
-                    3000
-                );
-
-                return;
-            }
-
-            if (name === 'استلام_التكت') {
-                if (!hasPermission(interaction, PermissionFlagsBits.ManageChannels)) {
-                    return reply(interaction, 'هذا الأمر لفريق الدعم.');
-                }
-
-                if (ticketClaims.has(interaction.channel.id)) {
-                    return reply(interaction, 'التكت مستلم بالفعل.');
-                }
-
-                ticketClaims.set(
-                    interaction.channel.id,
-                    interaction.user.id
-                );
-
-                return reply(interaction, 'تم استلام التكت.');
-            }
-
-            const ownerId = ticketOwners.get(interaction.channel.id);
-
-            if (!ownerId) {
-                return reply(interaction, 'هذا الروم ليس تكتاً معروفاً.');
-            }
-
-            if (!hasPermission(interaction, PermissionFlagsBits.ManageChannels)) {
-                return reply(interaction, 'تحتاج صلاحية إدارة القنوات.');
-            }
-
-            const member = interaction.options.getUser('عضو');
-
-            if (name === 'اضافة_عضو') {
-                await interaction.channel.permissionOverwrites.edit(member.id, {
-                    ViewChannel: true,
-                    SendMessages: true,
-                    ReadMessageHistory: true
-                });
-
-                return reply(
-                    interaction,
-                    `تمت إضافة ${member} للتكت.`
-                );
-            }
-
-            await interaction.channel.permissionOverwrites.delete(member.id);
-
-            return reply(
-                interaction,
-                `تم حذف ${member} من التكت.`
-            );
-        }
-
-        // ==========================================
-        // ADVANCED COMMANDS
-        // ==========================================
-
-        if (name === 'اعلان') {
-            if (!hasPermission(interaction, PermissionFlagsBits.ManageMessages)) {
-                return reply(interaction, 'تحتاج صلاحية إدارة الرسائل.');
-            }
-
-            const text = interaction.options.getString('النص');
-            const channel = interaction.options.getChannel('روم');
-
-            const embed = new EmbedBuilder()
-                .setTitle('إعلان MAGMA')
-                .setDescription(text)
-                .setColor(0x5865f2)
-                .setTimestamp();
-
-            await channel.send({ embeds: [embed] });
-
-            return reply(interaction, 'تم إرسال الإعلان.');
-        }
-
-        if (name === 'رسالة_خاصة') {
-            const text = interaction.options.getString('النص');
-
-            return reply(
-                interaction,
-                `رسالتك الخاصة:\n${text}`
-            );
-        }
-
-        if (name === 'تعيين_رتبة' || name === 'ازالة_رتبة') {
-            if (!hasPermission(interaction, PermissionFlagsBits.ManageRoles)) {
-                return reply(interaction, 'تحتاج صلاحية إدارة الرتب.');
-            }
-
-            const member = await getMember(interaction);
-            const role = interaction.options.getRole('رتبة');
-
-            if (!member) {
-                return reply(interaction, 'العضو غير الموجود.');
-            }
-
-            if (role.position >= botMember.roles.highest.position) {
-                return reply(
-                    interaction,
-                    'رتبة البوت يجب أن تكون أعلى من الرتبة المطلوبة.'
-                );
-            }
-
-            if (name === 'تعيين_رتبة') {
-                await member.roles.add(role);
-            } else {
-                await member.roles.remove(role);
-            }
-
-            return reply(
-                interaction,
-                `تم ${name === 'تعيين_رتبة' ? 'إعطاء' : 'إزالة'} رتبة ${role.name} للعضو.`
-            );
-        }
-
-        if (name === 'تعيين_روم') {
-            if (!isAdmin(interaction)) {
-                return reply(
-                    interaction,
-                    'هذا الأمر للمالك أو الإدارة العليا.'
-                );
-            }
-
-            const system = interaction.options.getString('النظام');
-            const channel = interaction.options.getChannel('روم');
-
-            if (!systemChannels.has(guild.id)) {
-                systemChannels.set(guild.id, new Map());
-            }
-
-            systemChannels.get(guild.id).set(system, channel.id);
-
-            return reply(
-                interaction,
-                `تم تعيين ${channel} لنظام ${system}.`
-            );
-        }
-
-        if (name === 'نسخ_الاعدادات') {
-            if (!isAdmin(interaction)) {
-                return reply(interaction, 'هذا الأمر للمالك فقط.');
-            }
-
-            const config = getSecurity(guild.id);
-
-            return reply(
-                interaction,
-                `**ملخص إعدادات MAGMA**\n` +
-                `الحماية: ${config.enabled}\n` +
-                `الروابط: ${config.links}\n` +
-                `السبام: ${config.spam}\n` +
-                `القنوات المعينة: ${systemChannels.get(guild.id)?.size || 0}\n` +
-                `ملاحظة: هذا ملخص مؤقت، وليس ملف نسخ احتياطي دائم.`
-            );
-        }
-
-        if (name === 'احصائيات_النظام') {
-            return reply(
-                interaction,
-                `**إحصائيات MAGMA SYSTEM**\n` +
-                `السيرفر: ${guild.name}\n` +
-                `الأعضاء: ${guild.memberCount}\n` +
-                `القنوات: ${guild.channels.cache.size}\n` +
-                `الرتب: ${guild.roles.cache.size}\n` +
-                `التكتات المفتوحة المعروفة: ${ticketOwners.size}`
-            );
-        }
-
     } catch (error) {
-        console.error('Command Error:', error);
-
-        if (interaction.isRepliable()) {
-            const message =
-                'صار خطأ أثناء تنفيذ الأمر. تأكد من صلاحيات البوت وإعدادات الروم.';
-
-            if (interaction.deferred || interaction.replied) {
-                await interaction.followUp({
-                    content: message,
-                    ephemeral: true
-                }).catch(() => {});
-            } else {
-                await interaction.reply({
-                    content: message,
-                    ephemeral: true
-                }).catch(() => {});
-            }
-        }
-    }
-});
-
-// ==========================================
-// MAGMA SYSTEM | AI CHAT
-// ==========================================
-
-const aiMemory = new Map();
-
-const GROQ_API_KEY = process.env.GROQ_API_KEY;
-const CREATOR_ID = process.env.CREATOR_ID;
-
-client.on(Events.MessageCreate, async message => {
-    try {
-        if (!message.guild || message.author.bot) return;
-        if (!GROQ_API_KEY) return;
-
-        const mentioned = message.mentions.has(client.user);
-
-        let repliedToBot = false;
-
-        if (message.reference?.messageId) {
-            const repliedMessage = await message.channel.messages
-                .fetch(message.reference.messageId)
-                .catch(() => null);
-
-            repliedToBot = repliedMessage?.author.id === client.user.id;
-        }
-
-        if (!mentioned && !repliedToBot) return;
-
-        const content = message.content
-            .replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '')
-            .trim();
-
-        if (!content) {
-            return message.reply('هلا بيك، شنو تحتاج؟');
-        }
-
-        const memoryKey = `${message.channel.id}:${message.author.id}`;
-
-        if (!aiMemory.has(memoryKey)) {
-            aiMemory.set(memoryKey, []);
-        }
-
-        const history = aiMemory.get(memoryKey);
+        console.error('Interaction error:', error);
 
         if (
-            CREATOR_ID &&
-            /من صنعك|منو صنعك|من مطورك|من برمجك/i.test(content)
+            interaction.isRepliable() &&
+            !interaction.replied &&
+            !interaction.deferred
         ) {
-            return message.reply(
-                `تم تطويري بواسطة <@${CREATOR_ID}>.`
-            );
+            await interaction.reply({
+                content: 'صار خطأ أثناء تنفيذ الأمر.',
+                ephemeral: true
+            }).catch(() => {});
         }
-
-        await message.channel.sendTyping();
-
-        const messages = [
-            {
-                role: 'system',
-                content:
-                    'أنت مساعد ذكي داخل بوت MAGMA SYSTEM في ديسكورد. ' +
-                    'تحدث باللهجة العراقية الطبيعية، وكن مختصراً وواضحاً ومفيداً. ' +
-                    'لا تكرر الردود ولا تتكلم بطريقة روبوتية. ' +
-                    'أجب عن أسئلة الأعضاء بشكل طبيعي.'
-            },
-            ...history,
-            {
-                role: 'user',
-                content
-            }
-        ];
-
-        const response = await fetch(
-            'https://api.groq.com/openai/v1/chat/completions',
-            {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${GROQ_API_KEY}`,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    model: 'openai/gpt-oss-20b',
-                    messages,
-                    temperature: 0.7,
-                    max_tokens: 700
-                })
-            }
-        );
-
-        if (!response.ok) {
-            const error = await response.text();
-            console.error('AI API Error:', error);
-            return message.reply('صار خطأ بالذكاء الاصطناعي، حاول بعد شوي.');
-        }
-
-        const data = await response.json();
-
-        const answer = data.choices?.[0]?.message?.content?.trim();
-
-        if (!answer) {
-            return message.reply('ما قدرت أجهز رد حالياً.');
-        }
-
-        history.push(
-            { role: 'user', content },
-            { role: 'assistant', content: answer }
-        );
-
-        if (history.length > 20) {
-            history.splice(0, history.length - 20);
-        }
-
-        await message.reply({
-            content: answer.slice(0, 2000),
-            allowedMentions: { repliedUser: false }
-        });
-
-    } catch (error) {
-        console.error('MAGMA AI Error:', error);
     }
 });
 
-// ==========================================
-// MAGMA SYSTEM | LOGIN
-// ==========================================
-
-const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
-
-if (!DISCORD_TOKEN) {
-    console.error('ERROR: DISCORD_TOKEN is missing!');
-    process.exit(1);
-}
-
-client.login(DISCORD_TOKEN)
-    .then(() => {
-        console.log('MAGMA SYSTEM login successful.');
-    })
-    .catch(error => {
-        console.error('MAGMA SYSTEM login failed:', error);
-        process.exit(1);
-    });
+client.login(process.env.DISCORD_TOKEN);
