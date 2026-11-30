@@ -9,8 +9,10 @@
     "participants": [
       "1512913800968409283"
     ],
-    "winners": [],
-    "ended": false,
+    "winners": [
+      "1512913800968409283"
+    ],
+    "ended": true,
     "messageId": "1576916198845579306"
   }
 ]
