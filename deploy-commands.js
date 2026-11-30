@@ -56,49 +56,79 @@ const memberReason = [
 add('تحذير', 'إعطاء تحذير لعضو', memberReason);
 add('طرد', 'طرد عضو من السيرفر', memberReason);
 add('حظر', 'حظر عضو من السيرفر', memberReason);
+
 add('فك_الحظر', 'إلغاء حظر عضو', [
     command => command.addStringOption(text('معرف', 'معرف العضو المحظور'))
 ]);
+
 add('مهلة', 'إعطاء عضو مهلة', [
     command => command.addUserOption(user()),
     command => command.addIntegerOption(o =>
-        o.setName('الدقائق').setDescription('مدة المهلة بالدقائق').setRequired(true).setMinValue(1).setMaxValue(40320)),
+        o.setName('الدقائق')
+            .setDescription('مدة المهلة بالدقائق')
+            .setRequired(true)
+            .setMinValue(1)
+            .setMaxValue(40320)),
     command => command.addStringOption(reason)
 ]);
+
 add('ازالة_المهلة', 'إزالة المهلة عن عضو', [
     command => command.addUserOption(user())
 ]);
+
 add('مسح', 'مسح الرسائل', [
     command => command.addIntegerOption(o =>
-        o.setName('العدد').setDescription('عدد الرسائل من 1 إلى 100').setRequired(true).setMinValue(1).setMaxValue(100))
+        o.setName('العدد')
+            .setDescription('عدد الرسائل من 1 إلى 100')
+            .setRequired(true)
+            .setMinValue(1)
+            .setMaxValue(100))
 ]);
+
 add('قفل', 'قفل الروم');
 add('فتح', 'فتح الروم');
+
 add('تبطيء', 'تحديد وقت بين الرسائل', [
     command => command.addIntegerOption(o =>
-        o.setName('الثواني').setDescription('المدة بالثواني').setRequired(true).setMinValue(0).setMaxValue(21600))
+        o.setName('الثواني')
+            .setDescription('المدة بالثواني')
+            .setRequired(true)
+            .setMinValue(0)
+            .setMaxValue(21600))
 ]);
 
 // الحماية والأمان
 add('الحماية', 'تشغيل أو إيقاف الحماية', [
     command => command.addBooleanOption(o =>
-        o.setName('تشغيل').setDescription('تشغيل الحماية أو إيقافها').setRequired(true))
+        o.setName('تشغيل')
+            .setDescription('تشغيل الحماية أو إيقافها')
+            .setRequired(true))
 ]);
+
 add('اعدادات_الحماية', 'إعدادات نظام الحماية');
+
 add('منع_الروابط', 'إعداد منع الروابط', [
     command => command.addBooleanOption(o =>
-        o.setName('تشغيل').setDescription('تشغيل أو إيقاف منع الروابط').setRequired(true))
+        o.setName('تشغيل')
+            .setDescription('تشغيل أو إيقاف منع الروابط')
+            .setRequired(true))
 ]);
+
 add('منع_السبام', 'إعداد منع السبام', [
     command => command.addBooleanOption(o =>
-        o.setName('تشغيل').setDescription('تشغيل أو إيقاف منع السبام').setRequired(true))
+        o.setName('تشغيل')
+            .setDescription('تشغيل أو إيقاف منع السبام')
+            .setRequired(true))
 ]);
+
 add('القائمة_البيضاء', 'إضافة عضو للقائمة البيضاء', [
     command => command.addUserOption(user())
 ]);
+
 add('ازالة_البيضاء', 'إزالة عضو من القائمة البيضاء', [
     command => command.addUserOption(user())
 ]);
+
 add('سجل_الحماية', 'عرض سجل الحماية');
 add('حالة_الحماية', 'عرض حالة الحماية');
 
@@ -107,11 +137,14 @@ add('اعداد_التكت', 'إعداد نظام التكتات', [
     command => command.addChannelOption(channel),
     command => command.addRoleOption(role)
 ]);
+
 add('اغلاق_التكت', 'إغلاق التكت الحالي');
 add('استلام_التكت', 'استلام التكت');
+
 add('اضافة_عضو', 'إضافة عضو للتكت', [
     command => command.addUserOption(user())
 ]);
+
 add('حذف_عضو', 'حذف عضو من التكت', [
     command => command.addUserOption(user())
 ]);
@@ -121,35 +154,44 @@ add('اعلان', 'إرسال إعلان للسيرفر', [
     command => command.addStringOption(text('النص', 'محتوى الإعلان')),
     command => command.addChannelOption(channel)
 ]);
+
 add('رسالة_خاصة', 'إرسال إعلان اختياري للأعضاء', [
     command => command.addStringOption(text('النص', 'محتوى الإعلان'))
 ]);
+
 add('تعيين_رتبة', 'إعطاء رتبة لعضو', [
     command => command.addUserOption(user()),
     command => command.addRoleOption(role)
 ]);
+
 add('ازالة_رتبة', 'إزالة رتبة من عضو', [
     command => command.addUserOption(user()),
     command => command.addRoleOption(role)
 ]);
+
 add('تعيين_روم', 'تحديد روم للنظام', [
     command => command.addStringOption(text('النظام', 'اسم النظام')),
     command => command.addChannelOption(channel)
 ]);
+
 add('نسخ_الاعدادات', 'حفظ إعدادات السيرفر');
 add('احصائيات_النظام', 'عرض إحصائيات النظام');
 
 // الأعضاء
 add('ملفي', 'عرض ملفك الشخصي');
+
 add('معلومات_عضو', 'عرض معلومات عضو', [
     command => command.addUserOption(user())
 ]);
+
 add('صورة_عضو', 'عرض صورة عضو', [
     command => command.addUserOption(user())
 ]);
+
 add('بنر_عضو', 'عرض بنر عضو', [
     command => command.addUserOption(user())
 ]);
+
 add('اقتراح', 'إرسال اقتراح للإدارة', [
     command => command.addStringOption(text('النص', 'اكتب اقتراحك'))
 ]);
@@ -216,12 +258,12 @@ add('قيفواي', 'إنشاء قيفواي MAGMA تلقائي', [
             .setDescription('إجمالي جائزة MAGMA')
             .setRequired(true)
             .setMinValue(1)),
-    command => command.addIntegerOption(o =>
+
+    command => command.addStringOption(o =>
         o.setName('المدة')
-            .setDescription('مدة القيفواي بالدقائق')
-            .setRequired(true)
-            .setMinValue(1)
-            .setMaxValue(43200)),
+            .setDescription('مثال: 10m أو 2h أو 1d')
+            .setRequired(true)),
+
     command => command.addIntegerOption(o =>
         o.setName('الفائزين')
             .setDescription('عدد الفائزين')
