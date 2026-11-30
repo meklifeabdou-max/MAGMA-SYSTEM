@@ -46,6 +46,18 @@
       "reviewedAt": 1796059167231,
       "channelId": "1576911862379970560",
       "messageId": "1577007613688946809"
+    },
+    {
+      "id": "1577057347925180426",
+      "guildId": "1555559608460779522",
+      "userId": "1512913800968409283",
+      "amount": 1,
+      "status": "pending",
+      "createdAt": 1796070172402,
+      "reviewedBy": null,
+      "reviewedAt": null,
+      "channelId": "1576911862379970560",
+      "messageId": "1577057349955231877"
     }
   ],
   "invites": {}
