@@ -634,3 +634,1210 @@ async function logAction(interaction, action, target, reason = 'بدون سبب'
 
     channel.send({ embeds: [embed] }).catch(() => {});
 }
+
+// ==========================================
+// READY
+// ==========================================
+
+client.once(Events.ClientReady, async () => {
+    console.log('==============================');
+    console.log('       MAGMA SYSTEM');
+    console.log('       STATUS: ONLINE');
+    console.log(`Bot: ${client.user.tag}`);
+    console.log(`Servers: ${client.guilds.cache.size}`);
+    console.log('==============================');
+
+    dataReady = loadPersistentData();
+    await dataReady;
+
+    // فحص القيفوايات كل 15 ثانية حتى بعد إعادة تشغيل البوت
+    setInterval(async () => {
+        const now = Date.now();
+
+        for (const giveaway of giveaways) {
+            if (!giveaway.ended && giveaway.endsAt <= now) {
+                await finishGiveaway(giveaway);
+            }
+        }
+    }, 15000);
+});
+
+// ==========================================
+// INTERACTIONS
+// ==========================================
+
+client.on(Events.InteractionCreate, async interaction => {
+    try {
+        await dataReady;
+
+        // أزرار قبول ورفض تحويل MAGMA
+        if (
+            interaction.isButton() &&
+            (
+                interaction.customId.startsWith('magma_conversion_accept:') ||
+                interaction.customId.startsWith('magma_conversion_reject:')
+            )
+        ) {
+            return await handleConversionButton(interaction);
+        }
+
+        // زر المشاركة بالقيفواي
+        if (
+            interaction.isButton() &&
+            interaction.customId.startsWith('magma_giveaway_join:')
+        ) {
+            return await handleGiveawayButton(interaction);
+        }
+
+        // أزرار التكت
+        if (interaction.isButton()) {
+            if (interaction.customId === 'magma_ticket_open') {
+                const config = ticketSettings.get(interaction.guild.id);
+
+                if (!config) {
+                    return reply(interaction, 'نظام التكت غير مضبوط حالياً.');
+                }
+
+                const existing = interaction.guild.channels.cache.find(
+                    c => c.topic === `magma-ticket:${interaction.user.id}`
+                );
+
+                if (existing) {
+                    return reply(interaction, `عندك تكت مفتوح بالفعل: ${existing}`);
+                }
+
+                await interaction.deferReply({ ephemeral: true });
+
+                const overwrites = [
+                    {
+                        id: interaction.guild.id,
+                        deny: [PermissionFlagsBits.ViewChannel]
+                    },
+                    {
+                        id: interaction.user.id,
+                        allow: [
+                            PermissionFlagsBits.ViewChannel,
+                            PermissionFlagsBits.SendMessages,
+                            PermissionFlagsBits.ReadMessageHistory
+                        ]
+                    },
+                    {
+                        id: config.roleId,
+                        allow: [
+                            PermissionFlagsBits.ViewChannel,
+                            PermissionFlagsBits.SendMessages,
+                            PermissionFlagsBits.ReadMessageHistory
+                        ]
+                    },
+                    {
+                        id: client.user.id,
+                        allow: [
+                            PermissionFlagsBits.ViewChannel,
+                            PermissionFlagsBits.SendMessages,
+                            PermissionFlagsBits.ManageChannels
+                        ]
+                    }
+                ];
+
+                const ticket = await interaction.guild.channels.create({
+                    name: `ticket-${interaction.user.username}`
+                        .toLowerCase()
+                        .replace(/[^a-z0-9-]/g, '-')
+                        .slice(0, 90),
+                    type: ChannelType.GuildText,
+                    parent: config.categoryId || undefined,
+                    topic: `magma-ticket:${interaction.user.id}`,
+                    permissionOverwrites: overwrites
+                });
+
+                ticketOwners.set(ticket.id, interaction.user.id);
+
+                const row = new ActionRowBuilder().addComponents(
+                    new ButtonBuilder()
+                        .setCustomId('magma_ticket_close')
+                        .setLabel('إغلاق التكت')
+                        .setStyle(ButtonStyle.Danger),
+                    new ButtonBuilder()
+                        .setCustomId('magma_ticket_claim')
+                        .setLabel('استلام التكت')
+                        .setStyle(ButtonStyle.Success)
+                );
+
+                await ticket.send({
+                    content: `أهلاً ${interaction.user}، اشرح طلبك وانتظر فريق الدعم <@&${config.roleId}>.`,
+                    components: [row]
+                });
+
+                return interaction.editReply(`تم فتح تكتك: ${ticket}`);
+            }
+
+            if (interaction.customId === 'magma_ticket_close') {
+                const ownerId = ticketOwners.get(interaction.channel.id);
+
+                const staff = interaction.memberPermissions?.has(
+                    PermissionFlagsBits.ManageChannels
+                );
+
+                if (interaction.user.id !== ownerId && !staff) {
+                    return reply(interaction, 'فقط صاحب التكت أو الإدارة يقدر يغلقه.');
+                }
+
+                await reply(interaction, 'سيتم إغلاق التكت بعد 3 ثوانٍ.');
+
+                setTimeout(() => {
+                    interaction.channel.delete().catch(() => {});
+                }, 3000);
+
+                return;
+            }
+
+            if (interaction.customId === 'magma_ticket_claim') {
+                if (!interaction.memberPermissions?.has(
+                    PermissionFlagsBits.ManageChannels
+                )) {
+                    return reply(interaction, 'هذا الزر خاص بفريق الدعم.');
+                }
+
+                if (ticketClaims.has(interaction.channel.id)) {
+                    return reply(interaction, 'هذا التكت مستلم بالفعل.');
+                }
+
+                ticketClaims.set(interaction.channel.id, interaction.user.id);
+
+                return reply(
+                    interaction,
+                    `تم استلام التكت بواسطة ${interaction.user}.`
+                );
+            }
+
+            return;
+        }
+
+        if (!interaction.isChatInputCommand()) return;
+
+        const name = interaction.commandName;
+        const guild = interaction.guild;
+
+        if (!guild) {
+            return reply(interaction, 'هذا الأمر يعمل داخل السيرفر فقط.');
+        }
+
+        // ==========================================
+        // MAGMA CURRENCY COMMANDS
+        // ==========================================
+
+        if (name === 'رصيدي') {
+            const balance = getBalance(
+                guild.id,
+                interaction.user.id
+            );
+
+            return reply(
+                interaction,
+                `رصيدك الحالي: **${formatMoney(balance)} MAGMA**`
+            );
+        }
+
+        if (name === 'تحويل') {
+            const target = interaction.options.getUser('عضو', true);
+            const amount = interaction.options.getInteger('المبلغ', true);
+
+            if (target.bot || target.id === interaction.user.id) {
+                return reply(interaction, 'لا يمكنك تحويل MAGMA لهذا العضو.');
+            }
+
+            const senderBalance = getBalance(
+                guild.id,
+                interaction.user.id
+            );
+
+            if (senderBalance < amount) {
+                return reply(interaction, 'رصيدك لا يكفي لإتمام التحويل.');
+            }
+
+            setBalance(
+                guild.id,
+                interaction.user.id,
+                senderBalance - amount
+            );
+
+            setBalance(
+                guild.id,
+                target.id,
+                getBalance(guild.id, target.id) + amount
+            );
+
+            await savePersistentData();
+
+            return reply(
+                interaction,
+                `تم تحويل **${formatMoney(amount)} MAGMA** إلى ${target}.`
+            );
+        }
+
+        if (name === 'توب_ماغما') {
+            const prefix = `${guild.id}:`;
+
+            const top = Object.entries(economy.balances)
+                .filter(([key, value]) =>
+                    key.startsWith(prefix) && Number(value) > 0
+                )
+                .sort((a, b) => Number(b[1]) - Number(a[1]))
+                .slice(0, 10);
+
+            const description = top.length
+                ? top.map(([key, value], index) =>
+                    `**${index + 1}.** <@${key.slice(prefix.length)}> — **${formatMoney(value)} MAGMA**`
+                ).join('\n')
+                : 'لا توجد أرصدة حتى الآن.';
+
+            const embed = new EmbedBuilder()
+                .setColor(0xE67E22)
+                .setTitle('أفضل 10 أرصدة MAGMA')
+                .setDescription(description);
+
+            return interaction.reply({ embeds: [embed] });
+        }
+
+        if (name === 'اضافة_ماغما' || name === 'سحب_ماغما') {
+            if (!isEconomyAdmin(interaction)) {
+                return reply(interaction, 'هذا الأمر للإدارة فقط.');
+            }
+
+            const target = interaction.options.getUser('عضو', true);
+            const amount = interaction.options.getInteger('المبلغ', true);
+
+            if (target.bot) {
+                return reply(interaction, 'لا يمكن تعديل رصيد البوتات.');
+            }
+
+            const current = getBalance(guild.id, target.id);
+
+            if (name === 'سحب_ماغما' && current < amount) {
+                return reply(
+                    interaction,
+                    'رصيد العضو أقل من المبلغ المطلوب سحبه.'
+                );
+            }
+
+            const next = name === 'اضافة_ماغما'
+                ? current + amount
+                : current - amount;
+
+            setBalance(guild.id, target.id, next);
+
+            await savePersistentData();
+
+            return reply(
+                interaction,
+                `تم ${name === 'اضافة_ماغما' ? 'إضافة' : 'سحب'} **${formatMoney(amount)} MAGMA** ${
+                    name === 'اضافة_ماغما' ? 'إلى' : 'من'
+                } ${target}.\nرصيده الآن: **${formatMoney(next)} MAGMA**`
+            );
+        }
+
+        if (name === 'حساب_بروبوت') {
+            const amount = interaction.options.getInteger('المبلغ', true);
+            const result = amount / 2;
+
+            return reply(
+                interaction,
+                `**${formatMoney(amount)} MAGMA** تساوي **${formatMoney(result)} ProBot Credits**.`
+            );
+        }
+
+        // ==========================================
+        // MAGMA | PROBOT CONVERSION REQUEST
+        // ==========================================
+
+        if (name === 'تحويل_بروبوت') {
+            const amount = interaction.options.getInteger('المبلغ', true);
+
+            if (!Number.isSafeInteger(amount) || amount <= 0) {
+                return reply(interaction, 'المبلغ غير صالح.');
+            }
+
+            const currentBalance = getBalance(
+                guild.id,
+                interaction.user.id
+            );
+
+            if (currentBalance < amount) {
+                return reply(
+                    interaction,
+                    'رصيد MAGMA الخاص بك لا يكفي لهذا التحويل.'
+                );
+            }
+
+            const existingRequest = conversionRequests.find(
+                request =>
+                    request.guildId === guild.id &&
+                    request.userId === interaction.user.id &&
+                    request.status === 'pending'
+            );
+
+            if (existingRequest) {
+                return reply(
+                    interaction,
+                    'لديك طلب تحويل قيد المراجعة بالفعل. انتظر حتى تتم معالجته.'
+                );
+            }
+
+            await interaction.deferReply({ ephemeral: true });
+
+            const requestChannel = await client.channels.fetch(
+                CONVERSION_REQUEST_CHANNEL_ID
+            ).catch(() => null);
+
+            if (
+                !requestChannel ||
+                !requestChannel.isTextBased() ||
+                requestChannel.guildId !== guild.id
+            ) {
+                return interaction.editReply(
+                    'روم طلبات التحويل غير موجود أو غير متاح للبوت.'
+                );
+            }
+
+            const request = {
+                id: interaction.id,
+                guildId: guild.id,
+                userId: interaction.user.id,
+                amount,
+                status: 'pending',
+                createdAt: Date.now(),
+                reviewedBy: null,
+                reviewedAt: null
+            };
+
+            conversionRequests.push(request);
+
+            try {
+                await requestChannel.send({
+                    embeds: [makeConversionEmbed(request)],
+                    components: [makeConversionButtons(request)]
+                });
+
+                await savePersistentData();
+
+            } catch (error) {
+                conversionRequests = conversionRequests.filter(
+                    item => item.id !== request.id
+                );
+
+                economy.conversionRequests = conversionRequests;
+
+                console.error('Conversion request error:', error);
+
+                return interaction.editReply(
+                    'تعذر إرسال طلب التحويل. حاول مرة ثانية.'
+                );
+            }
+
+            return interaction.editReply(
+                `تم إرسال طلب التحويل للإدارة بنجاح.\n` +
+                `المبلغ: **${formatMoney(amount)} MAGMA**\n` +
+                `المقابل: **${formatMoney(amount / 2)} ProBot Credits**\n` +
+                'انتظر مراجعة الإدارة.'
+            );
+        }
+
+        // ==========================================
+        // MAGMA GIVEAWAY COMMANDS
+        // ==========================================
+
+        if (name === 'قيفواي') {
+            if (!isEconomyAdmin(interaction)) {
+                return reply(interaction, 'إنشاء القيفواي متاح للإدارة فقط.');
+            }
+
+            const prize = interaction.options.getString('الجائزة', true);
+            const minutes = interaction.options.getInteger('المدة', true);
+            const winnerCount = interaction.options.getInteger('الفائزين', true);
+
+            await interaction.deferReply({ ephemeral: true });
+
+            const giveaway = {
+                guildId: guild.id,
+                channelId: interaction.channelId,
+                hostId: interaction.user.id,
+                prize,
+                winnerCount,
+                endsAt: Date.now() + minutes * 60 * 1000,
+                participants: [],
+                winners: [],
+                ended: false,
+                messageId: null
+            };
+
+            const message = await interaction.channel.send({
+                embeds: [makeGiveawayEmbed(giveaway)],
+                components: [
+                    new ActionRowBuilder().addComponents(
+                        new ButtonBuilder()
+                            .setCustomId('magma_giveaway_pending')
+                            .setLabel('جاري تجهيز القيفواي')
+                            .setStyle(ButtonStyle.Secondary)
+                            .setDisabled(true)
+                    )
+                ]
+            });
+
+            giveaway.messageId = message.id;
+            giveaways.push(giveaway);
+
+            await message.edit({
+                embeds: [makeGiveawayEmbed(giveaway)],
+                components: [makeGiveawayButton(giveaway)]
+            });
+
+            await savePersistentData();
+
+            return interaction.editReply(
+                `تم إنشاء القيفواي بنجاح.\nمعرف القيفواي: \`${message.id}\``
+            );
+        }
+
+        if (name === 'انهاء_قيفواي') {
+            if (!isEconomyAdmin(interaction)) {
+                return reply(interaction, 'إنهاء القيفواي متاح للإدارة فقط.');
+            }
+
+            const id = interaction.options.getString('المعرف', true);
+
+            const giveaway = giveaways.find(
+                item => item.messageId === id &&
+                    item.guildId === guild.id
+            );
+
+            if (!giveaway || giveaway.ended) {
+                return reply(interaction, 'لم أجد قيفواي فعالاً بهذا المعرف.');
+            }
+
+            await finishGiveaway(giveaway);
+
+            return reply(interaction, 'تم إنهاء القيفواي.');
+        }
+
+        if (name === 'اعادة_سحب') {
+            if (!isEconomyAdmin(interaction)) {
+                return reply(interaction, 'إعادة السحب متاحة للإدارة فقط.');
+            }
+
+            const id = interaction.options.getString('المعرف', true);
+
+            const giveaway = giveaways.find(
+                item => item.messageId === id &&
+                    item.guildId === guild.id
+            );
+
+            if (!giveaway || !giveaway.ended) {
+                return reply(interaction, 'القيفواي غير موجود أو لم ينتهِ بعد.');
+            }
+
+            const previousWinners = giveaway.winners || [];
+
+            const eligible = giveaway.participants.filter(
+                userId => !previousWinners.includes(userId)
+            );
+
+            if (!eligible.length) {
+                return reply(
+                    interaction,
+                    'لا يوجد مشاركون آخرون لإعادة السحب بينهم.'
+                );
+            }
+
+            const winner = eligible[
+                Math.floor(Math.random() * eligible.length)
+            ];
+
+            giveaway.winners = [...previousWinners, winner];
+
+            await savePersistentData();
+
+            const channel = await client.channels.fetch(
+                giveaway.channelId
+            ).catch(() => null);
+
+            if (channel && channel.isTextBased()) {
+                await channel.send({
+                    content:
+                        `تمت إعادة السحب! الفائز الجديد: <@${winner}>\n` +
+                        `الجائزة: **${giveaway.prize}**`,
+                    allowedMentions: { users: [winner] }
+                }).catch(() => {});
+            }
+
+            return reply(
+                interaction,
+                `الفائز الجديد: <@${winner}>`
+            );
+        }
+
+        const botMember = guild.members.me;
+        const reason = interaction.options.getString('السبب') || 'بدون سبب';
+
+        // ==========================================
+        // GENERAL COMMANDS
+        // ==========================================
+
+        if (name === 'بنق') {
+            return reply(
+                interaction,
+                `سرعة استجابة MAGMA SYSTEM: ${client.ws.ping}ms`
+            );
+        }
+
+        if (name === 'مساعدة') {
+            return reply(
+                interaction,
+                '**MAGMA SYSTEM — قائمة الأوامر**\n' +
+                'الإدارة: تحذير، طرد، حظر، فك_الحظر، مهلة، ازالة_المهلة، مسح، قفل، فتح، تبطيء\n' +
+                'الحماية: الحماية، اعدادات_الحماية، منع_الروابط، منع_السبام، القائمة_البيضاء، ازالة_البيضاء، سجل_الحماية، حالة_الحماية\n' +
+                'التكت: اعداد_التكت، اغلاق_التكت، استلام_التكت، اضافة_عضو، حذف_عضو\n' +
+                'متقدم: اعلان، رسالة_خاصة، تعيين_رتبة، ازالة_رتبة، تعيين_روم، نسخ_الاعدادات، احصائيات_النظام\n' +
+                'الأعضاء: ملفي، معلومات_عضو، صورة_عضو، بنر_عضو، اقتراح\n' +
+                'المعلومات: مساعدة، بنق، معلومات_السيرفر، معلومات_البوت، عدد_الاعضاء\n' +
+                'العملة: رصيدي، تحويل، توب_ماغما، اضافة_ماغما، سحب_ماغما، حساب_بروبوت، تحويل_بروبوت\n' +
+                'القيفواي: قيفواي، انهاء_قيفواي، اعادة_سحب'
+            );
+        }
+
+        if (name === 'معلومات_البوت') {
+            return reply(
+                interaction,
+                `**MAGMA SYSTEM**\nالسيرفرات: ${client.guilds.cache.size}\nعدد الأوامر: 49\nمدة التشغيل: ${Math.floor(client.uptime / 1000)} ثانية`
+            );
+        }
+
+        if (name === 'معلومات_السيرفر') {
+            return reply(
+                interaction,
+                `**${guild.name}**\nالأعضاء: ${guild.memberCount}\nالمالك: <@${guild.ownerId}>\nتاريخ الإنشاء: <t:${Math.floor(guild.createdTimestamp / 1000)}:D>`
+            );
+        }
+
+        if (name === 'عدد_الاعضاء') {
+            return reply(
+                interaction,
+                `عدد أعضاء السيرفر: ${guild.memberCount}`
+            );
+        }
+
+        // ==========================================
+        // MEMBER COMMANDS
+        // ==========================================
+
+        if (name === 'ملفي' || name === 'معلومات_عضو') {
+            const member = name === 'ملفي'
+                ? await guild.members.fetch(interaction.user.id)
+                : await getMember(interaction);
+
+            if (!member) return reply(interaction, 'ما لقيت العضو.');
+
+            const embed = new EmbedBuilder()
+                .setColor(0x5865f2)
+                .setTitle(`ملف ${member.user.username}`)
+                .setThumbnail(member.user.displayAvatarURL())
+                .addFields(
+                    { name: 'الاسم', value: member.user.tag },
+                    { name: 'المعرف', value: member.id },
+                    {
+                        name: 'تاريخ إنشاء الحساب',
+                        value: `<t:${Math.floor(member.user.createdTimestamp / 1000)}:D>`
+                    },
+                    {
+                        name: 'تاريخ دخول السيرفر',
+                        value: member.joinedTimestamp
+                            ? `<t:${Math.floor(member.joinedTimestamp / 1000)}:D>`
+                            : 'غير معروف'
+                    }
+                );
+
+            return interaction.reply({
+                embeds: [embed],
+                ephemeral: true
+            });
+        }
+
+        if (name === 'صورة_عضو') {
+            const user = interaction.options.getUser('عضو') || interaction.user;
+
+            return reply(
+                interaction,
+                user.displayAvatarURL({ size: 1024 })
+            );
+        }
+
+        if (name === 'بنر_عضو') {
+            const user = await client.users.fetch(
+                interaction.options.getUser('عضو')?.id || interaction.user.id,
+                { force: true }
+            );
+
+            return reply(
+                interaction,
+                user.bannerURL({ size: 1024 }) || 'هذا الحساب ما عنده بنر.'
+            );
+        }
+
+        if (name === 'اقتراح') {
+            const suggestion = interaction.options.getString('النص');
+            const targetId = systemChannels.get(guild.id)?.get('اقتراح');
+            const target = client.channels.cache.get(targetId) || interaction.channel;
+
+            const embed = new EmbedBuilder()
+                .setTitle('اقتراح جديد')
+                .setDescription(suggestion)
+                .setFooter({ text: `مقدم الاقتراح: ${interaction.user.tag}` })
+                .setColor(0xf1c40f)
+                .setTimestamp();
+
+            await target.send({ embeds: [embed] });
+
+            return reply(
+                interaction,
+                'تم إرسال اقتراحك، شكراً لمشاركتك.'
+            );
+        }
+
+        // ==========================================
+        // MODERATION COMMANDS
+        // ==========================================
+
+        const moderationCommands = [
+            'تحذير',
+            'طرد',
+            'حظر',
+            'فك_الحظر',
+            'مهلة',
+            'ازالة_المهلة',
+            'مسح',
+            'قفل',
+            'فتح',
+            'تبطيء'
+        ];
+
+        if (moderationCommands.includes(name)) {
+            if (!hasPermission(interaction, PermissionFlagsBits.ManageGuild)) {
+                return reply(
+                    interaction,
+                    'ما عندك صلاحية استخدام أوامر الإدارة.'
+                );
+            }
+
+            if (name === 'تحذير') {
+                const member = await getMember(interaction);
+
+                if (!member) return reply(interaction, 'العضو غير موجود.');
+
+                await logAction(
+                    interaction,
+                    'تحذير',
+                    member.user.tag,
+                    reason
+                );
+
+                return reply(
+                    interaction,
+                    `تم تسجيل تحذير على ${member.user.tag}. السبب: ${reason}`
+                );
+            }
+
+            if (name === 'طرد' || name === 'حظر') {
+                const member = await getMember(interaction);
+
+                if (!member) return reply(interaction, 'العضو غير موجود.');
+
+                if (
+                    member.id === interaction.user.id ||
+                    member.id === client.user.id
+                ) {
+                    return reply(
+                        interaction,
+                        'لا يمكن تنفيذ الأمر على هذا العضو.'
+                    );
+                }
+
+                if (
+                    member.roles.highest.position >=
+                    interaction.member.roles.highest.position
+                ) {
+                    return reply(
+                        interaction,
+                        'رتبة العضو أعلى من رتبتك أو مساوية لها.'
+                    );
+                }
+
+                if (name === 'طرد') {
+                    if (!botMember.permissions.has(PermissionFlagsBits.KickMembers)) {
+                        return reply(interaction, 'البوت يحتاج صلاحية طرد الأعضاء.');
+                    }
+
+                    await member.kick(reason);
+                } else {
+                    if (!botMember.permissions.has(PermissionFlagsBits.BanMembers)) {
+                        return reply(interaction, 'البوت يحتاج صلاحية حظر الأعضاء.');
+                    }
+
+                    await member.ban({ reason });
+                }
+
+                await logAction(
+                    interaction,
+                    name,
+                    member.user.tag,
+                    reason
+                );
+
+                return reply(
+                    interaction,
+                    `تم ${name} العضو ${member.user.tag}.`
+                );
+            }
+
+            if (name === 'فك_الحظر') {
+                const id = interaction.options.getString('معرف');
+
+                if (!botMember.permissions.has(PermissionFlagsBits.BanMembers)) {
+                    return reply(interaction, 'البوت يحتاج صلاحية فك الحظر.');
+                }
+
+                await guild.members.unban(id, reason);
+
+                return reply(interaction, `تم فك الحظر عن ${id}.`);
+            }
+
+            if (name === 'مهلة') {
+                const member = await getMember(interaction);
+                const minutes = interaction.options.getInteger('الدقائق');
+
+                if (!member) return reply(interaction, 'العضو غير موجود.');
+
+                if (!botMember.permissions.has(PermissionFlagsBits.ModerateMembers)) {
+                    return reply(interaction, 'البوت يحتاج صلاحية Timeout Members.');
+                }
+
+                await member.timeout(minutes * 60 * 1000, reason);
+
+                await logAction(
+                    interaction,
+                    'مهلة',
+                    member.user.tag,
+                    reason
+                );
+
+                return reply(
+                    interaction,
+                    `تم إعطاء ${member.user.tag} مهلة ${minutes} دقيقة.`
+                );
+            }
+
+            if (name === 'ازالة_المهلة') {
+                const member = await getMember(interaction);
+
+                if (!member) return reply(interaction, 'العضو غير موجود.');
+
+                await member.timeout(null);
+
+                return reply(
+                    interaction,
+                    `تمت إزالة المهلة عن ${member.user.tag}.`
+                );
+            }
+
+            if (name === 'مسح') {
+                const amount = interaction.options.getInteger('العدد');
+
+                if (!botMember.permissions.has(PermissionFlagsBits.ManageMessages)) {
+                    return reply(interaction, 'البوت يحتاج صلاحية إدارة الرسائل.');
+                }
+
+                const deleted = await interaction.channel.bulkDelete(amount, true);
+
+                return reply(
+                    interaction,
+                    `تم مسح ${deleted.size} رسالة.`
+                );
+            }
+
+            if (name === 'قفل' || name === 'فتح') {
+                if (!botMember.permissions.has(PermissionFlagsBits.ManageChannels)) {
+                    return reply(interaction, 'البوت يحتاج صلاحية إدارة القنوات.');
+                }
+
+                await interaction.channel.permissionOverwrites.edit(
+                    guild.roles.everyone,
+                    { SendMessages: name === 'فتح' ? null : false }
+                );
+
+                return reply(
+                    interaction,
+                    name === 'قفل' ? 'تم قفل الروم.' : 'تم فتح الروم.'
+                );
+            }
+
+            if (name === 'تبطيء') {
+                const seconds = interaction.options.getInteger('الثواني');
+
+                await interaction.channel.setRateLimitPerUser(seconds);
+
+                return reply(
+                    interaction,
+                    `تم ضبط التبطيء على ${seconds} ثانية.`
+                );
+            }
+        }
+
+        // ==========================================
+        // SECURITY COMMANDS
+        // ==========================================
+
+        if ([
+            'الحماية',
+            'اعدادات_الحماية',
+            'منع_الروابط',
+            'منع_السبام',
+            'القائمة_البيضاء',
+            'ازالة_البيضاء',
+            'سجل_الحماية',
+            'حالة_الحماية'
+        ].includes(name)) {
+            if (!hasPermission(interaction, PermissionFlagsBits.ManageGuild)) {
+                return reply(
+                    interaction,
+                    'ما عندك صلاحية إدارة إعدادات الحماية.'
+                );
+            }
+
+            const config = getSecurity(guild.id);
+
+            if (name === 'الحماية') {
+                config.enabled = interaction.options.getBoolean('تشغيل');
+
+                return reply(
+                    interaction,
+                    `تم ${config.enabled ? 'تشغيل' : 'إيقاف'} نظام الحماية.`
+                );
+            }
+
+            if (name === 'منع_الروابط') {
+                config.links = interaction.options.getBoolean('تشغيل');
+
+                return reply(
+                    interaction,
+                    `منع الروابط: ${config.links ? 'مفعل' : 'متوقف'}.`
+                );
+            }
+
+            if (name === 'منع_السبام') {
+                config.spam = interaction.options.getBoolean('تشغيل');
+
+                return reply(
+                    interaction,
+                    `منع السبام: ${config.spam ? 'مفعل' : 'متوقف'}.`
+                );
+            }
+
+            if (name === 'القائمة_البيضاء') {
+                const user = interaction.options.getUser('عضو');
+
+                getWhitelist(guild.id).add(user.id);
+
+                return reply(
+                    interaction,
+                    `تمت إضافة ${user.tag} للقائمة البيضاء.`
+                );
+            }
+
+            if (name === 'ازالة_البيضاء') {
+                const user = interaction.options.getUser('عضو');
+
+                getWhitelist(guild.id).delete(user.id);
+
+                return reply(
+                    interaction,
+                    `تمت إزالة ${user.tag} من القائمة البيضاء.`
+                );
+            }
+
+            if (name === 'سجل_الحماية') {
+                const logs = securityLogs.get(guild.id) || [];
+
+                return reply(
+                    interaction,
+                    logs.length ? logs.join('\n') : 'لا يوجد سجل حماية بعد.'
+                );
+            }
+
+            if (name === 'حالة_الحماية' || name === 'اعدادات_الحماية') {
+                return reply(
+                    interaction,
+                    `**حالة الحماية**\nالنظام: ${config.enabled ? 'يعمل' : 'متوقف'}\n` +
+                    `منع الروابط: ${config.links ? 'مفعل' : 'متوقف'}\n` +
+                    `منع السبام: ${config.spam ? 'مفعل' : 'متوقف'}\n` +
+                    `القائمة البيضاء: ${getWhitelist(guild.id).size} عضو`
+                );
+            }
+        }
+
+        // ==========================================
+        // TICKET COMMANDS
+        // ==========================================
+
+        if ([
+            'اعداد_التكت',
+            'اغلاق_التكت',
+            'استلام_التكت',
+            'اضافة_عضو',
+            'حذف_عضو'
+        ].includes(name)) {
+            if (name === 'اعداد_التكت') {
+                if (!hasPermission(interaction, PermissionFlagsBits.ManageChannels)) {
+                    return reply(interaction, 'تحتاج صلاحية إدارة القنوات.');
+                }
+
+                const panelChannel = interaction.options.getChannel('روم');
+                const supportRole = interaction.options.getRole('رتبة');
+
+                ticketSettings.set(guild.id, {
+                    roleId: supportRole.id,
+                    categoryId: panelChannel.parentId
+                });
+
+                const row = new ActionRowBuilder().addComponents(
+                    new ButtonBuilder()
+                        .setCustomId('magma_ticket_open')
+                        .setLabel('فتح تكت')
+                        .setStyle(ButtonStyle.Primary)
+                );
+
+                await panelChannel.send({
+                    embeds: [
+                        new EmbedBuilder()
+                            .setTitle('MAGMA SYSTEM | الدعم الفني')
+                            .setDescription(
+                                'اضغط الزر بالأسفل لفتح تكت والتواصل مع فريق الدعم.'
+                            )
+                            .setColor(0x5865f2)
+                    ],
+                    components: [row]
+                });
+
+                return reply(interaction, 'تم إعداد لوحة التكت بنجاح.');
+            }
+
+            if (name === 'اغلاق_التكت') {
+                const owner = ticketOwners.get(interaction.channel.id);
+
+                if (
+                    owner !== interaction.user.id &&
+                    !hasPermission(interaction, PermissionFlagsBits.ManageChannels)
+                ) {
+                    return reply(
+                        interaction,
+                        'هذا الأمر لصاحب التكت أو الإدارة.'
+                    );
+                }
+
+                await reply(
+                    interaction,
+                    'سيتم حذف التكت بعد 3 ثوانٍ.'
+                );
+
+                setTimeout(
+                    () => interaction.channel.delete().catch(() => {}),
+                    3000
+                );
+
+                return;
+            }
+
+            if (name === 'استلام_التكت') {
+                if (!hasPermission(interaction, PermissionFlagsBits.ManageChannels)) {
+                    return reply(interaction, 'هذا الأمر لفريق الدعم.');
+                }
+
+                if (ticketClaims.has(interaction.channel.id)) {
+                    return reply(interaction, 'التكت مستلم بالفعل.');
+                }
+
+                ticketClaims.set(
+                    interaction.channel.id,
+                    interaction.user.id
+                );
+
+                return reply(interaction, 'تم استلام التكت.');
+            }
+
+            const ownerId = ticketOwners.get(interaction.channel.id);
+
+            if (!ownerId) {
+                return reply(interaction, 'هذا الروم ليس تكتاً معروفاً.');
+            }
+
+            if (!hasPermission(interaction, PermissionFlagsBits.ManageChannels)) {
+                return reply(interaction, 'تحتاج صلاحية إدارة القنوات.');
+            }
+
+            const member = interaction.options.getUser('عضو');
+
+            if (name === 'اضافة_عضو') {
+                await interaction.channel.permissionOverwrites.edit(member.id, {
+                    ViewChannel: true,
+                    SendMessages: true,
+                    ReadMessageHistory: true
+                });
+
+                return reply(
+                    interaction,
+                    `تمت إضافة ${member} للتكت.`
+                );
+            }
+
+            await interaction.channel.permissionOverwrites.delete(member.id);
+
+            return reply(
+                interaction,
+                `تم حذف ${member} من التكت.`
+            );
+        }
+
+        // ==========================================
+        // ADVANCED COMMANDS
+        // ==========================================
+
+        if (name === 'اعلان') {
+            if (!hasPermission(interaction, PermissionFlagsBits.ManageMessages)) {
+                return reply(interaction, 'تحتاج صلاحية إدارة الرسائل.');
+            }
+
+            const text = interaction.options.getString('النص');
+            const channel = interaction.options.getChannel('روم');
+
+            const embed = new EmbedBuilder()
+                .setTitle('إعلان MAGMA')
+                .setDescription(text)
+                .setColor(0x5865f2)
+                .setTimestamp();
+
+            await channel.send({ embeds: [embed] });
+
+            return reply(interaction, 'تم إرسال الإعلان.');
+        }
+
+        if (name === 'رسالة_خاصة') {
+            const text = interaction.options.getString('النص');
+
+            return reply(
+                interaction,
+                `رسالتك الخاصة:\n${text}`
+            );
+        }
+
+        if (name === 'تعيين_رتبة' || name === 'ازالة_رتبة') {
+            if (!hasPermission(interaction, PermissionFlagsBits.ManageRoles)) {
+                return reply(interaction, 'تحتاج صلاحية إدارة الرتب.');
+            }
+
+            const member = await getMember(interaction);
+            const role = interaction.options.getRole('رتبة');
+
+            if (!member) {
+                return reply(interaction, 'العضو غير الموجود.');
+            }
+
+            if (role.position >= botMember.roles.highest.position) {
+                return reply(
+                    interaction,
+                    'رتبة البوت يجب أن تكون أعلى من الرتبة المطلوبة.'
+                );
+            }
+
+            if (name === 'تعيين_رتبة') {
+                await member.roles.add(role);
+            } else {
+                await member.roles.remove(role);
+            }
+
+            return reply(
+                interaction,
+                `تم ${name === 'تعيين_رتبة' ? 'إعطاء' : 'إزالة'} رتبة ${role.name} للعضو.`
+            );
+        }
+
+        if (name === 'تعيين_روم') {
+            if (!isAdmin(interaction)) {
+                return reply(
+                    interaction,
+                    'هذا الأمر للمالك أو الإدارة العليا.'
+                );
+            }
+
+            const system = interaction.options.getString('النظام');
+            const channel = interaction.options.getChannel('روم');
+
+            if (!systemChannels.has(guild.id)) {
+                systemChannels.set(guild.id, new Map());
+            }
+
+            systemChannels.get(guild.id).set(system, channel.id);
+
+            return reply(
+                interaction,
+                `تم تعيين ${channel} لنظام ${system}.`
+            );
+        }
+
+        if (name === 'نسخ_الاعدادات') {
+            if (!isAdmin(interaction)) {
+                return reply(interaction, 'هذا الأمر للمالك فقط.');
+            }
+
+            const config = getSecurity(guild.id);
+
+            return reply(
+                interaction,
+                `**ملخص إعدادات MAGMA**\n` +
+                `الحماية: ${config.enabled}\n` +
+                `الروابط: ${config.links}\n` +
+                `السبام: ${config.spam}\n` +
+                `القنوات المعينة: ${systemChannels.get(guild.id)?.size || 0}\n` +
+                `ملاحظة: هذا ملخص مؤقت، وليس ملف نسخ احتياطي دائم.`
+            );
+        }
+
+        if (name === 'احصائيات_النظام') {
+            return reply(
+                interaction,
+                `**إحصائيات MAGMA SYSTEM**\n` +
+                `السيرفر: ${guild.name}\n` +
+                `الأعضاء: ${guild.memberCount}\n` +
+                `القنوات: ${guild.channels.cache.size}\n` +
+                `الرتب: ${guild.roles.cache.size}\n` +
+                `التكتات المفتوحة المعروفة: ${ticketOwners.size}`
+            );
+        }
+
+    } catch (error) {
+        console.error('Command Error:', error);
+
+        if (interaction.isRepliable()) {
+            const message =
+                'صار خطأ أثناء تنفيذ الأمر. تأكد من صلاحيات البوت وإعدادات الروم.';
+
+            if (interaction.deferred || interaction.replied) {
+                await interaction.followUp({
+                    content: message,
+                    ephemeral: true
+                }).catch(() => {});
+            } else {
+                await interaction.reply({
+                    content: message,
+                    ephemeral: true
+                }).catch(() => {});
+            }
+        }
+    }
+});
