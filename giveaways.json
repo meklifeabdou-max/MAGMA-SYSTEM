@@ -6,7 +6,9 @@
     "prize": "1",
     "winnerCount": 1,
     "endsAt": 1796036819460,
-    "participants": [],
+    "participants": [
+      "1512913800968409283"
+    ],
     "winners": [],
     "ended": false,
     "messageId": "1576916198845579306"
