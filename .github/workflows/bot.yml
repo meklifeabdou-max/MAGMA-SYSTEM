@@ -4,6 +4,9 @@ name: MAGMA SYSTEM
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: magma-system-bot
   cancel-in-progress: true
@@ -15,6 +18,8 @@ jobs:
     steps:
       - name: Download project
         uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -30,3 +35,6 @@ jobs:
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           CREATOR_ID: ${{ secrets.CREATOR_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
