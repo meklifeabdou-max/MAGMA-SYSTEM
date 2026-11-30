@@ -161,6 +161,90 @@ add('معلومات_السيرفر', 'عرض معلومات السيرفر');
 add('معلومات_البوت', 'عرض معلومات MAGMA SYSTEM');
 add('عدد_الاعضاء', 'عرض عدد أعضاء السيرفر');
 
+// ==============================
+// MAGMA CURRENCY SYSTEM (6)
+// ==============================
+
+add('رصيدي', 'عرض رصيد MAGMA الخاص بك');
+
+add('تحويل', 'تحويل MAGMA إلى عضو', [
+    command => command.addUserOption(user()),
+    command => command.addIntegerOption(o =>
+        o.setName('المبلغ')
+            .setDescription('مبلغ MAGMA المراد تحويله')
+            .setRequired(true)
+            .setMinValue(1))
+]);
+
+add('توب_ماغما', 'عرض أغنى أعضاء السيرفر');
+
+add('اضافة_ماغما', 'إضافة MAGMA لعضو', [
+    command => command.addUserOption(user()),
+    command => command.addIntegerOption(o =>
+        o.setName('المبلغ')
+            .setDescription('كمية MAGMA')
+            .setRequired(true)
+            .setMinValue(1))
+]);
+
+add('سحب_ماغما', 'سحب MAGMA من عضو', [
+    command => command.addUserOption(user()),
+    command => command.addIntegerOption(o =>
+        o.setName('المبلغ')
+            .setDescription('كمية MAGMA')
+            .setRequired(true)
+            .setMinValue(1))
+]);
+
+add('حساب_بروبوت', 'حساب قيمة MAGMA مقابل ProBot', [
+    command => command.addIntegerOption(o =>
+        o.setName('المبلغ')
+            .setDescription('كمية MAGMA')
+            .setRequired(true)
+            .setMinValue(1))
+]);
+
+// ==============================
+// MAGMA GIVEAWAY SYSTEM (3)
+// ==============================
+
+add('قيفواي', 'إنشاء قيفواي جديد', [
+    command => command.addStringOption(o =>
+        o.setName('الجائزة')
+            .setDescription('اسم الجائزة')
+            .setRequired(true)),
+    command => command.addIntegerOption(o =>
+        o.setName('المدة')
+            .setDescription('مدة القيفواي بالدقائق')
+            .setRequired(true)
+            .setMinValue(1)
+            .setMaxValue(43200)),
+    command => command.addIntegerOption(o =>
+        o.setName('الفائزين')
+            .setDescription('عدد الفائزين')
+            .setRequired(true)
+            .setMinValue(1)
+            .setMaxValue(20))
+]);
+
+add('انهاء_قيفواي', 'إنهاء قيفواي واختيار الفائزين', [
+    command => command.addStringOption(o =>
+        o.setName('المعرف')
+            .setDescription('معرف القيفواي')
+            .setRequired(true))
+]);
+
+add('اعادة_سحب', 'إعادة السحب لقيفواي', [
+    command => command.addStringOption(o =>
+        o.setName('المعرف')
+            .setDescription('معرف القيفواي')
+            .setRequired(true))
+]);
+
+// ==============================
+// REGISTER COMMANDS
+// ==============================
+
 const rest = new REST({ version: '10' })
     .setToken(process.env.DISCORD_TOKEN);
 
