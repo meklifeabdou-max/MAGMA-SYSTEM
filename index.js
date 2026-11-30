@@ -1,4 +1,3 @@
-
 const {
     Client,
     GatewayIntentBits,
@@ -29,6 +28,7 @@ let giveaways = [];
 let conversionRequests = [];
 
 const CONVERSION_REQUEST_CHANNEL_ID = '1576911862379970560';
+const CONVERSION_SUCCESS_CHANNEL_ID = '1577008298387836988';
 const handlingConversions = new Set();
 const creatingConversionRequests = new Set();
 
@@ -353,6 +353,39 @@ async function handleConversionButton(interaction) {
                 components: [makeConversionButtons(request, true)]
             }).catch(() => {});
 
+            // إعلان القبول في روم مستقلة عن روم طلبات التحويل
+            const successChannel = await client.channels
+                .fetch(CONVERSION_SUCCESS_CHANNEL_ID)
+                .catch(() => null);
+
+            if (
+                successChannel &&
+                successChannel.isTextBased() &&
+                successChannel.guildId === request.guildId
+            ) {
+                const successEmbed = new EmbedBuilder()
+                    .setColor(0x2ECC71)
+                    .setTitle('تم قبول عملية تحويل MAGMA')
+                    .setDescription(
+                        `**العضو:** <@${request.userId}>\\n` +
+                        `**المبلغ المحوّل:** ${formatMoney(request.amount)} MAGMA\\n` +
+                        `**المقابل:** ${formatMoney(request.amount / 2)} ProBot Credits\\n` +
+                        '**الحالة:** بانتظار التسليم اليدوي من الإدارة'
+                    )
+                    .setTimestamp();
+
+                await successChannel.send({
+                    embeds: [successEmbed],
+                    allowedMentions: { users: [request.userId] }
+                }).catch(error => {
+                    console.error('Conversion success announcement error:', error);
+                });
+            } else {
+                console.error(
+                    'Conversion success channel not found, not text-based, or belongs to another server.'
+                );
+            }
+
             await notifyConversionUser(
                 request.userId,
                 `تم قبول طلب تحويل ${formatMoney(request.amount)} MAGMA.\n` +
@@ -464,9 +497,7 @@ async function finishGiveaway(giveaway) {
         const winners = participants.slice(
             0,
             Math.min(giveaway.winnerCount, participants.length)
-        );
-
-        giveaway.winners = winners;
+        );        giveaway.winners = winners;
         giveaway.payouts = {};
 
         const totalPrize = Math.max(
@@ -962,9 +993,7 @@ client.on(Events.InteractionCreate, async interaction => {
                 console.error('Currency transfer save error:', error);
 
                 return reply(interaction, 'تعذر حفظ التحويل. حاول مرة ثانية.');
-            }
-
-            return reply(
+            }            return reply(
                 interaction,
                 `تم تحويل **${formatMoney(amount)} MAGMA** إلى ${target}.`
             );
