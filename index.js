@@ -1841,3 +1841,22 @@ client.on(Events.InteractionCreate, async interaction => {
         }
     }
 });
+// ==========================================
+// MAGMA SYSTEM | LOGIN
+// ==========================================
+
+const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
+
+if (!DISCORD_TOKEN) {
+    console.error('ERROR: DISCORD_TOKEN is missing!');
+    process.exit(1);
+}
+
+client.login(DISCORD_TOKEN)
+    .then(() => {
+        console.log('MAGMA SYSTEM login successful.');
+    })
+    .catch(error => {
+        console.error('MAGMA SYSTEM login failed:', error);
+        process.exit(1);
+    });
