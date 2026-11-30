@@ -161,10 +161,7 @@ add('معلومات_السيرفر', 'عرض معلومات السيرفر');
 add('معلومات_البوت', 'عرض معلومات MAGMA SYSTEM');
 add('عدد_الاعضاء', 'عرض عدد أعضاء السيرفر');
 
-// ==============================
-// MAGMA CURRENCY SYSTEM
-// ==============================
-
+// نظام العملة
 add('رصيدي', 'عرض رصيد MAGMA الخاص بك');
 
 add('تحويل', 'تحويل MAGMA إلى عضو', [
@@ -204,7 +201,6 @@ add('حساب_بروبوت', 'حساب قيمة MAGMA مقابل ProBot', [
             .setMinValue(1))
 ]);
 
-// طلب تحويل MAGMA إلى ProBot Credits
 add('تحويل_بروبوت', 'إرسال طلب تحويل MAGMA إلى ProBot', [
     command => command.addIntegerOption(o =>
         o.setName('المبلغ')
@@ -213,15 +209,13 @@ add('تحويل_بروبوت', 'إرسال طلب تحويل MAGMA إلى ProBot
             .setMinValue(1))
 ]);
 
-// ==============================
-// MAGMA GIVEAWAY SYSTEM
-// ==============================
-
-add('قيفواي', 'إنشاء قيفواي جديد', [
-    command => command.addStringOption(o =>
-        o.setName('الجائزة')
-            .setDescription('اسم الجائزة')
-            .setRequired(true)),
+// قيفواي MAGMA التلقائي
+add('قيفواي', 'إنشاء قيفواي MAGMA تلقائي', [
+    command => command.addIntegerOption(o =>
+        o.setName('المبلغ')
+            .setDescription('إجمالي جائزة MAGMA')
+            .setRequired(true)
+            .setMinValue(1)),
     command => command.addIntegerOption(o =>
         o.setName('المدة')
             .setDescription('مدة القيفواي بالدقائق')
@@ -250,10 +244,7 @@ add('اعادة_سحب', 'إعادة السحب لقيفواي', [
             .setRequired(true))
 ]);
 
-// ==============================
-// REGISTER COMMANDS
-// ==============================
-
+// تسجيل الأوامر داخل السيرفر فقط
 const rest = new REST({ version: '10' })
     .setToken(process.env.DISCORD_TOKEN);
 
