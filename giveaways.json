@@ -22,7 +22,10 @@
     "prizeAmount": 50000000,
     "winnerCount": 1,
     "endsAt": 1796058184977,
-    "participants": [],
+    "participants": [
+      "1512913800968409283",
+      "1524893103217971291"
+    ],
     "winners": [],
     "payouts": {},
     "rewardDistributed": false,
