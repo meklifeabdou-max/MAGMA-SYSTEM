@@ -52,7 +52,7 @@ const memberReason = [
     command => command.addStringOption(reason)
 ];
 
-// الإدارة والإشراف (10)
+// الإدارة والإشراف
 add('تحذير', 'إعطاء تحذير لعضو', memberReason);
 add('طرد', 'طرد عضو من السيرفر', memberReason);
 add('حظر', 'حظر عضو من السيرفر', memberReason);
@@ -79,7 +79,7 @@ add('تبطيء', 'تحديد وقت بين الرسائل', [
         o.setName('الثواني').setDescription('المدة بالثواني').setRequired(true).setMinValue(0).setMaxValue(21600))
 ]);
 
-// الحماية والأمان (8)
+// الحماية والأمان
 add('الحماية', 'تشغيل أو إيقاف الحماية', [
     command => command.addBooleanOption(o =>
         o.setName('تشغيل').setDescription('تشغيل الحماية أو إيقافها').setRequired(true))
@@ -102,7 +102,7 @@ add('ازالة_البيضاء', 'إزالة عضو من القائمة البي
 add('سجل_الحماية', 'عرض سجل الحماية');
 add('حالة_الحماية', 'عرض حالة الحماية');
 
-// التكتات (5)
+// التكتات
 add('اعداد_التكت', 'إعداد نظام التكتات', [
     command => command.addChannelOption(channel),
     command => command.addRoleOption(role)
@@ -116,7 +116,7 @@ add('حذف_عضو', 'حذف عضو من التكت', [
     command => command.addUserOption(user())
 ]);
 
-// الأنظمة المتقدمة (7)
+// الأنظمة المتقدمة
 add('اعلان', 'إرسال إعلان للسيرفر', [
     command => command.addStringOption(text('النص', 'محتوى الإعلان')),
     command => command.addChannelOption(channel)
@@ -139,7 +139,7 @@ add('تعيين_روم', 'تحديد روم للنظام', [
 add('نسخ_الاعدادات', 'حفظ إعدادات السيرفر');
 add('احصائيات_النظام', 'عرض إحصائيات النظام');
 
-// الأعضاء (5)
+// الأعضاء
 add('ملفي', 'عرض ملفك الشخصي');
 add('معلومات_عضو', 'عرض معلومات عضو', [
     command => command.addUserOption(user())
@@ -154,7 +154,7 @@ add('اقتراح', 'إرسال اقتراح للإدارة', [
     command => command.addStringOption(text('النص', 'اكتب اقتراحك'))
 ]);
 
-// المعلومات (5)
+// المعلومات
 add('مساعدة', 'عرض قائمة أوامر MAGMA SYSTEM');
 add('بنق', 'معرفة سرعة استجابة البوت');
 add('معلومات_السيرفر', 'عرض معلومات السيرفر');
@@ -162,7 +162,7 @@ add('معلومات_البوت', 'عرض معلومات MAGMA SYSTEM');
 add('عدد_الاعضاء', 'عرض عدد أعضاء السيرفر');
 
 // ==============================
-// MAGMA CURRENCY SYSTEM (6)
+// MAGMA CURRENCY SYSTEM
 // ==============================
 
 add('رصيدي', 'عرض رصيد MAGMA الخاص بك');
@@ -204,8 +204,17 @@ add('حساب_بروبوت', 'حساب قيمة MAGMA مقابل ProBot', [
             .setMinValue(1))
 ]);
 
+// طلب تحويل MAGMA إلى ProBot Credits
+add('تحويل_بروبوت', 'إرسال طلب تحويل MAGMA إلى ProBot', [
+    command => command.addIntegerOption(o =>
+        o.setName('المبلغ')
+            .setDescription('مبلغ MAGMA الذي تريد تحويله')
+            .setRequired(true)
+            .setMinValue(1))
+]);
+
 // ==============================
-// MAGMA GIVEAWAY SYSTEM (3)
+// MAGMA GIVEAWAY SYSTEM
 // ==============================
 
 add('قيفواي', 'إنشاء قيفواي جديد', [
