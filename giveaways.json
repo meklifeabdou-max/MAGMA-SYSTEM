@@ -38,5 +38,19 @@
     "ended": true,
     "messageId": "1577005812595822663",
     "endedAt": 1796058185979
+  },
+  {
+    "guildId": "1555559608460779522",
+    "channelId": "1555560415671353515",
+    "hostId": "1512913800968409283",
+    "prizeAmount": 100000000,
+    "winnerCount": 1,
+    "endsAt": 1796415296640,
+    "participants": [],
+    "winners": [],
+    "payouts": {},
+    "rewardDistributed": false,
+    "ended": false,
+    "messageId": "1577055354607501415"
   }
 ]
