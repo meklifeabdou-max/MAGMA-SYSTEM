@@ -3,27 +3,264 @@ const {
     Client,
     GatewayIntentBits,
     Partials,
-    Events
+    Events,
+    EmbedBuilder,
+    PermissionFlagsBits,
+    REST,
+    Routes
 } = require('discord.js');
+
+const fs = require('fs');
+const path = require('path');
+
+// ==========================================
+// MAGMA SYSTEM | CONFIG
+// ==========================================
+
+const TOKEN = process.env.DISCORD_TOKEN;
+const CLIENT_ID = process.env.CLIENT_ID;
+const GUILD_ID = process.env.GUILD_ID;
+const GROQ_API_KEY = process.env.GROQ_API_KEY;
+const ADS_CHANNEL_ID = process.env.ADS_CHANNEL_ID;
+
+const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GIVEAWAY_EMOJI = '🎉';
+const INVITE_REWARD = 30000000;
+
+const DATA_FILE = path.join(__dirname, 'magma-data.json');
+
+if (!TOKEN || !CLIENT_ID || !GUILD_ID) {
+    throw new Error(
+        'Missing DISCORD_TOKEN, CLIENT_ID or GUILD_ID in GitHub Secrets.'
+    );
+}
+
+// ==========================================
+// MAGMA SYSTEM | CLIENT
+// ==========================================
 
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildMessages,
         GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildMessages,
         GatewayIntentBits.GuildMessageReactions,
-        GatewayIntentBits.MessageContent
+        GatewayIntentBits.MessageContent,
+        GatewayIntentBits.GuildInvites
     ],
     partials: [
         Partials.Message,
         Partials.Channel,
-        Partials.Reaction
+        Partials.Reaction,
+        Partials.User
     ]
 });
 
 // ==========================================
-// MAGMA SYSTEM | GIVEAWAY
+// MAGMA SYSTEM | DATABASE
 // ==========================================
+
+function emptyDatabase() {
+    return {
+        balances: {},
+        invites: {},
+        giveaways: [],
+        aiHistory: {}
+    };
+}
+
+function loadDatabase() {
+    try {
+        if (!fs.existsSync(DATA_FILE)) {
+            return emptyDatabase();
+        }
+
+        const data = JSON.parse(
+            fs.readFileSync(DATA_FILE, 'utf8')
+        );
+
+        return {
+            ...emptyDatabase(),
+            ...data
+        };
+    } catch (error) {
+        console.error('Database loading error:', error);
+        return emptyDatabase();
+    }
+}
+
+let database = loadDatabase();
+
+function savePersistentData() {
+    try {
+        fs.writeFileSync(
+            DATA_FILE,
+            JSON.stringify(database, null, 2),
+            'utf8'
+        );
+    } catch (error) {
+        console.error('Database saving error:', error);
+    }
+}
+
+// ==========================================
+// MAGMA SYSTEM | BALANCE
+// ==========================================
+
+function getBalance(guildId, userId) {
+    return Number(
+        database.balances[guildId]?.[userId] || 0
+    );
+}
+
+function setBalance(guildId, userId, amount) {
+    if (!database.balances[guildId]) {
+        database.balances[guildId] = {};
+    }
+
+    database.balances[guildId][userId] = Math.max(
+        0,
+        Math.floor(Number(amount) || 0)
+    );
+
+    savePersistentData();
+}
+
+function formatMoney(amount) {
+    return Math.floor(amount).toLocaleString('en-US');
+}
+
+// ==========================================
+// MAGMA SYSTEM | INVITES
+// ==========================================
+
+const inviteCache = new Map();
+
+function getInviteStats(guildId, userId) {
+    if (!database.invites[guildId]) {
+        database.invites[guildId] = {};
+    }
+
+    if (!database.invites[guildId][userId]) {
+        database.invites[guildId][userId] = {
+            total: 0,
+            claimed: 0
+        };
+    }
+
+    return database.invites[guildId][userId];
+}
+
+async function cacheGuildInvites(guild) {
+    try {
+        const invites = await guild.invites.fetch();
+
+        inviteCache.set(
+            guild.id,
+            new Map(
+                invites.map(invite => [
+                    invite.code,
+                    invite.uses || 0
+                ])
+            )
+        );
+    } catch (error) {
+        console.error(
+            `Could not fetch invites for ${guild.name}:`,
+            error.message
+        );
+    }
+}
+
+client.on(Events.InviteCreate, async invite => {
+    await cacheGuildInvites(invite.guild);
+});
+
+client.on(Events.InviteDelete, async invite => {
+    await cacheGuildInvites(invite.guild);
+});
+
+client.on(Events.GuildMemberAdd, async member => {
+    try {
+        const oldInvites = inviteCache.get(member.guild.id);
+
+        const newInvites = await member.guild.invites.fetch();
+
+        const usedInvite = newInvites.find(invite => {
+            const oldUses = oldInvites?.get(invite.code) || 0;
+            return (invite.uses || 0) > oldUses;
+        });
+
+        inviteCache.set(
+            member.guild.id,
+            new Map(
+                newInvites.map(invite => [
+                    invite.code,
+                    invite.uses || 0
+                ])
+            )
+        );
+
+        if (!usedInvite || !usedInvite.inviter) {
+            return;
+        }
+
+        const inviterId = usedInvite.inviter.id;
+
+        if (inviterId === member.id) return;
+
+        const stats = getInviteStats(
+            member.guild.id,
+            inviterId
+        );
+
+        stats.total += 1;
+
+        savePersistentData();
+
+        console.log(
+            `${member.user.tag} joined using ${usedInvite.code}`
+        );
+
+    } catch (error) {
+        console.error('Invite tracking error:', error);
+    }
+});
+
+// ==========================================
+// MAGMA SYSTEM | GIVEAWAYS
+// ==========================================
+
+const giveaways = database.giveaways;
+const finishingGiveaways = new Set();
+
+function makeGiveawayEmbed(giveaway, ended = false) {
+    const participants = giveaway.participants || [];
+
+    const embed = new EmbedBuilder()
+        .setColor(ended ? 0x808080 : 0x2ECC71)
+        .setTitle(
+            ended ? 'انتهى قيفواي MAGMA' : 'قيفواي MAGMA'
+        )
+        .setDescription(
+            `**الجائزة:** ${formatMoney(giveaway.prizeAmount)} MAGMA\n` +
+            `**عدد الفائزين:** ${giveaway.winnerCount}\n` +
+            `**المشاركين:** ${participants.length}\n` +
+            `**ينتهي:** <t:${Math.floor(giveaway.endsAt / 1000)}:R>\n\n` +
+            (ended
+                ? `**الفائزون:** ${
+                    giveaway.winners?.length
+                        ? giveaway.winners.map(id => `<@${id}>`).join('، ')
+                        : 'لا يوجد فائزون'
+                }`
+                : `اضغط على ${GIVEAWAY_EMOJI} للمشاركة!`)
+        )
+        .setFooter({
+            text: 'MAGMA SYSTEM'
+        });
+
+    return embed;
+}
 
 async function updateGiveawayMessage(giveaway) {
     const channel = await client.channels.fetch(
@@ -39,7 +276,9 @@ async function updateGiveawayMessage(giveaway) {
     if (!message) return;
 
     await message.edit({
-        embeds: [makeGiveawayEmbed(giveaway, giveaway.ended)],
+        embeds: [
+            makeGiveawayEmbed(giveaway, giveaway.ended)
+        ],
         components: []
     }).catch(console.error);
 }
@@ -69,7 +308,7 @@ async function syncGiveawayParticipants(giveaway) {
         .filter(user => !user.bot)
         .map(user => user.id);
 
-    await savePersistentData();
+    savePersistentData();
 }
 
 async function finishGiveaway(giveaway) {
@@ -77,14 +316,18 @@ async function finishGiveaway(giveaway) {
         giveaway.ended ||
         giveaway.rewardDistributed ||
         finishingGiveaways.has(giveaway.messageId)
-    ) return;
+    ) {
+        return;
+    }
 
     finishingGiveaways.add(giveaway.messageId);
 
     try {
         await syncGiveawayParticipants(giveaway);
 
-        const participants = [...new Set(giveaway.participants)];
+        const participants = [
+            ...new Set(giveaway.participants || [])
+        ];
 
         const winnerCount = Math.min(
             giveaway.winnerCount,
@@ -98,14 +341,17 @@ async function finishGiveaway(giveaway) {
                 Math.random() * participants.length
             );
 
-            winners.push(participants.splice(randomIndex, 1)[0]);
+            winners.push(
+                participants.splice(randomIndex, 1)[0]
+            );
         }
 
         giveaway.ended = true;
         giveaway.winners = winners;
 
         if (!winners.length) {
-            await savePersistentData();
+            savePersistentData();
+
             await updateGiveawayMessage(giveaway);
 
             const channel = await client.channels.fetch(
@@ -115,21 +361,19 @@ async function finishGiveaway(giveaway) {
             if (channel?.isTextBased()) {
                 await channel.send(
                     'انتهى القيفواي دون وجود مشاركين.'
-                ).catch(() => {});
+                );
             }
 
             return;
         }
-
-        // حفظ حالة الإنهاء والفائزين قبل توزيع الجائزة
-        await savePersistentData();
 
         const perWinner = Math.floor(
             giveaway.prizeAmount / winners.length
         );
 
         const remainder =
-            giveaway.prizeAmount - (perWinner * winners.length);
+            giveaway.prizeAmount -
+            (perWinner * winners.length);
 
         for (let i = 0; i < winners.length; i++) {
             const winnerId = winners[i];
@@ -139,18 +383,21 @@ async function finishGiveaway(giveaway) {
                 winnerId
             );
 
-            const reward = perWinner + (i === 0 ? remainder : 0);
+            const reward =
+                perWinner + (i === 0 ? remainder : 0);
 
-            setBalance(
-                giveaway.guildId,
-                winnerId,
-                oldBalance + reward
-            );
+            if (!database.balances[giveaway.guildId]) {
+                database.balances[giveaway.guildId] = {};
+            }
+
+            database.balances[giveaway.guildId][winnerId] =
+                oldBalance + reward;
         }
 
         giveaway.rewardDistributed = true;
 
-        await savePersistentData();
+        savePersistentData();
+
         await updateGiveawayMessage(giveaway);
 
         const channel = await client.channels.fetch(
@@ -163,7 +410,7 @@ async function finishGiveaway(giveaway) {
                     `انتهى القيفواي!\n` +
                     `الفائزون: ${winners.map(id => `<@${id}>`).join('، ')}\n` +
                     `الجائزة الإجمالية: **${formatMoney(giveaway.prizeAmount)} MAGMA**`
-            }).catch(() => {});
+            });
         }
 
     } catch (error) {
@@ -177,16 +424,12 @@ async function checkGiveaways() {
     const now = Date.now();
 
     for (const giveaway of giveaways) {
-        if (
-            !giveaway.ended &&
-            giveaway.endsAt <= now
-        ) {
+        if (!giveaway.ended && giveaway.endsAt <= now) {
             await finishGiveaway(giveaway);
         }
     }
 }
 
-// استقبال المشاركين
 client.on(Events.MessageReactionAdd, async (reaction, user) => {
     if (user.bot) return;
 
@@ -204,7 +447,7 @@ client.on(Events.MessageReactionAdd, async (reaction, user) => {
 
         if (!giveaway.participants.includes(user.id)) {
             giveaway.participants.push(user.id);
-            await savePersistentData();
+            savePersistentData();
         }
 
     } catch (error) {
@@ -212,7 +455,6 @@ client.on(Events.MessageReactionAdd, async (reaction, user) => {
     }
 });
 
-// إزالة المشاركين
 client.on(Events.MessageReactionRemove, async (reaction, user) => {
     if (user.bot) return;
 
@@ -228,11 +470,10 @@ client.on(Events.MessageReactionRemove, async (reaction, user) => {
         if (!giveaway || giveaway.ended) return;
         if (reaction.emoji.name !== GIVEAWAY_EMOJI) return;
 
-        giveaway.participants = giveaway.participants.filter(
-            id => id !== user.id
-        );
+        giveaway.participants =
+            giveaway.participants.filter(id => id !== user.id);
 
-        await savePersistentData();
+        savePersistentData();
 
     } catch (error) {
         console.error('Giveaway reaction remove error:', error);
@@ -240,33 +481,32 @@ client.on(Events.MessageReactionRemove, async (reaction, user) => {
 });
 
 // ==========================================
-// MAGMA SYSTEM | AI ASSISTANT
+// MAGMA SYSTEM | AI
 // ==========================================
 
+const aiHistory = database.aiHistory;
+
 function cleanAIHistory(userId) {
-    const history = aiHistory.get(userId) || [];
+    const history = aiHistory[userId] || [];
 
     if (history.length > 12) {
-        aiHistory.set(userId, history.slice(-12));
+        aiHistory[userId] = history.slice(-12);
     }
 }
 
 async function askAI(userId, prompt) {
-    const apiKey = process.env.GROQ_API_KEY;
-
-    if (!apiKey) {
+    if (!GROQ_API_KEY) {
         throw new Error('GROQ_API_KEY is missing.');
     }
 
-    const history = aiHistory.get(userId) || [];
+    const history = aiHistory[userId] || [];
 
     const messages = [
         {
             role: 'system',
             content:
                 'أنت مساعد ذكي داخل سيرفر ديسكورد اسمه MAGMA. ' +
-                'أجب باللغة العربية بشكل واضح ومختصر ومفيد. ' +
-                'لا تدّعِ أنك تملك صلاحيات أو معلومات غير متاحة لك.'
+                'أجب باللغة العربية بشكل واضح ومختصر ومفيد.'
         },
         ...history,
         {
@@ -280,7 +520,7 @@ async function askAI(userId, prompt) {
         {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${apiKey}`,
+                Authorization: `Bearer ${GROQ_API_KEY}`,
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({
@@ -293,9 +533,8 @@ async function askAI(userId, prompt) {
     );
 
     if (!response.ok) {
-        const errorText = await response.text();
         throw new Error(
-            `Groq API error ${response.status}: ${errorText}`
+            `Groq API error ${response.status}: ${await response.text()}`
         );
     }
 
@@ -313,8 +552,10 @@ async function askAI(userId, prompt) {
         { role: 'assistant', content: answer }
     );
 
-    aiHistory.set(userId, history);
+    aiHistory[userId] = history;
     cleanAIHistory(userId);
+
+    savePersistentData();
 
     return answer;
 }
@@ -330,12 +571,12 @@ const slashCommands = [
     },
     {
         name: 'تحويل',
-        description: 'طلب تحويل MAGMA إلى ProBot Credits',
+        description: 'حساب تحويل MAGMA إلى ProBot Credits',
         options: [
             {
                 type: 4,
-                name: 'المبلغ',
-                description: 'كمية MAGMA المراد تحويلها',
+                name: 'amount',
+                description: 'كمية MAGMA',
                 required: true,
                 min_value: 1
             }
@@ -343,7 +584,7 @@ const slashCommands = [
     },
     {
         name: 'انفايت',
-        description: 'عرض عدد دعواتك ومكافآتك'
+        description: 'عرض إحصائيات دعواتك'
     },
     {
         name: 'استلام',
@@ -355,7 +596,7 @@ const slashCommands = [
         options: [
             {
                 type: 3,
-                name: 'النص',
+                name: 'text',
                 description: 'نص الإعلان',
                 required: true
             }
@@ -363,12 +604,12 @@ const slashCommands = [
     },
     {
         name: 'ذكاء',
-        description: 'التحدث مع المساعد الذكي',
+        description: 'التحدث مع مساعد MAGMA الذكي',
         options: [
             {
                 type: 3,
-                name: 'سؤال',
-                description: 'اكتب سؤالك للمساعد',
+                name: 'question',
+                description: 'سؤالك للمساعد',
                 required: true
             }
         ]
@@ -379,14 +620,14 @@ const slashCommands = [
         options: [
             {
                 type: 4,
-                name: 'الجائزة',
-                description: 'إجمالي الجائزة بعملة MAGMA',
+                name: 'prize',
+                description: 'إجمالي الجائزة',
                 required: true,
                 min_value: 1
             },
             {
                 type: 4,
-                name: 'الفائزين',
+                name: 'winners',
                 description: 'عدد الفائزين',
                 required: true,
                 min_value: 1,
@@ -394,7 +635,7 @@ const slashCommands = [
             },
             {
                 type: 3,
-                name: 'المدة',
+                name: 'duration',
                 description: 'مثال: 10m أو 2h أو 1d',
                 required: true
             }
@@ -407,14 +648,14 @@ const slashCommands = [
         options: [
             {
                 type: 6,
-                name: 'العضو',
+                name: 'member',
                 description: 'العضو',
                 required: true
             },
             {
                 type: 4,
-                name: 'المبلغ',
-                description: 'كمية MAGMA',
+                name: 'amount',
+                description: 'المبلغ',
                 required: true,
                 min_value: 1
             }
@@ -427,14 +668,14 @@ const slashCommands = [
         options: [
             {
                 type: 6,
-                name: 'العضو',
+                name: 'member',
                 description: 'العضو',
                 required: true
             },
             {
                 type: 4,
-                name: 'المبلغ',
-                description: 'كمية MAGMA',
+                name: 'amount',
+                description: 'المبلغ',
                 required: true,
                 min_value: 1
             }
@@ -447,7 +688,7 @@ const slashCommands = [
         options: [
             {
                 type: 6,
-                name: 'العضو',
+                name: 'member',
                 description: 'العضو',
                 required: true
             }
@@ -460,7 +701,7 @@ const slashCommands = [
         options: [
             {
                 type: 3,
-                name: 'المعرف',
+                name: 'message_id',
                 description: 'معرف رسالة القيفواي',
                 required: true
             }
@@ -473,56 +714,441 @@ const slashCommands = [
 // ==========================================
 
 async function registerCommands() {
-    const token = process.env.DISCORD_TOKEN;
-    const clientId = process.env.CLIENT_ID;
-    const guildId = process.env.GUILD_ID;
+    const rest = new REST({ version: '10' }).setToken(TOKEN);
 
-    if (!token || !clientId || !guildId) {
-        throw new Error(
-            'DISCORD_TOKEN, CLIENT_ID and GUILD_ID are required.'
-        );
-    }
-
-    const response = await fetch(
-        `https://discord.com/api/v10/applications/${clientId}/guilds/${guildId}/commands`,
+    await rest.put(
+        Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
         {
-            method: 'PUT',
-            headers: {
-                Authorization: `Bot ${token}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(slashCommands)
+            body: slashCommands
         }
     );
 
-    if (!response.ok) {
-        const error = await response.text();
-        throw new Error(
-            `Command registration failed: ${response.status} ${error}`
-        );
-    }
-
     console.log('MAGMA slash commands registered.');
 }
+
 // ==========================================
-// MAGMA SYSTEM | START BOT
+// MAGMA SYSTEM | DURATION
 // ==========================================
 
-client.once(Events.ClientReady, async (readyClient) => {
-    console.log(`MAGMA SYSTEM ONLINE: ${readyClient.user.tag}`);
+function parseDuration(value) {
+    const match = /^(\d+)(s|m|h|d)$/i.exec(value);
+
+    if (!match) return null;
+
+    const amount = Number(match[1]);
+    const unit = match[2].toLowerCase();
+
+    const multipliers = {
+        s: 1000,
+        m: 60000,
+        h: 3600000,
+        d: 86400000
+    };
+
+    const duration = amount * multipliers[unit];
+
+    if (
+        !Number.isSafeInteger(duration) ||
+        duration < 10000 ||
+        duration > 30 * 86400000
+    ) {
+        return null;
+    }
+
+    return duration;
+}
+
+// ==========================================
+// MAGMA SYSTEM | INTERACTIONS
+// ==========================================
+
+client.on(Events.InteractionCreate, async interaction => {
+    if (!interaction.isChatInputCommand()) return;
+
+    const guildId = interaction.guildId;
+    const userId = interaction.user.id;
+
+    try {
+        // الرصيد
+        if (interaction.commandName === 'رصيدي') {
+            const balance = getBalance(guildId, userId);
+
+            return interaction.reply({
+                content:
+                    `رصيدك الحالي: **${formatMoney(balance)} MAGMA**`,
+                ephemeral: true
+            });
+        }
+
+        // التحويل
+        if (interaction.commandName === 'تحويل') {
+            const amount = interaction.options.getInteger('amount');
+
+            if (amount > getBalance(guildId, userId)) {
+                return interaction.reply({
+                    content: 'رصيدك لا يكفي لإتمام الطلب.',
+                    ephemeral: true
+                });
+            }
+
+            const credits = Math.floor(amount / 2);
+
+            if (credits < 1) {
+                return interaction.reply({
+                    content: 'المبلغ صغير جداً للتحويل.',
+                    ephemeral: true
+                });
+            }
+
+            setBalance(
+                guildId,
+                userId,
+                getBalance(guildId, userId) - amount
+            );
+
+            return interaction.reply({
+                content:
+                    `تم تسجيل طلب التحويل.\n` +
+                    `MAGMA: **${formatMoney(amount)}**\n` +
+                    `ProBot Credits: **${formatMoney(credits)}**\n` +
+                    `سيحتاج الطلب إلى تسليم يدوي من الإدارة.`
+            });
+        }
+
+        // الإنفايت
+        if (interaction.commandName === 'انفايت') {
+            const stats = getInviteStats(guildId, userId);
+
+            const available = Math.max(
+                0,
+                stats.total - stats.claimed
+            );
+
+            return interaction.reply({
+                content:
+                    `إجمالي دعواتك: **${stats.total}**\n` +
+                    `الدعوات المستلمة: **${stats.claimed}**\n` +
+                    `الدعوات المتاحة للاستلام: **${available}**\n` +
+                    `مكافأة الدعوة: **${formatMoney(INVITE_REWARD)} MAGMA**`,
+                ephemeral: true
+            });
+        }
+
+        // استلام مكافآت الإنفايت
+        if (interaction.commandName === 'استلام') {
+            const stats = getInviteStats(guildId, userId);
+
+            const available = Math.max(
+                0,
+                stats.total - stats.claimed
+            );
+
+            if (available < 1) {
+                return interaction.reply({
+                    content: 'ليس لديك مكافآت إنفايت متاحة للاستلام.',
+                    ephemeral: true
+                });
+            }
+
+            const reward = available * INVITE_REWARD;
+
+            stats.claimed += available;
+
+            setBalance(
+                guildId,
+                userId,
+                getBalance(guildId, userId) + reward
+            );
+
+            savePersistentData();
+
+            return interaction.reply({
+                content:
+                    `تم استلام **${available}** دعوة.\n` +
+                    `أضيف إلى رصيدك: **${formatMoney(reward)} MAGMA**`
+            });
+        }
+
+        // الإعلان
+        if (interaction.commandName === 'اعلان') {
+            const text = interaction.options.getString('text');
+
+            if (!ADS_CHANNEL_ID) {
+                return interaction.reply({
+                    content: 'لم يتم ضبط ADS_CHANNEL_ID في GitHub Secrets.',
+                    ephemeral: true
+                });
+            }
+
+            const channel = await client.channels.fetch(
+                ADS_CHANNEL_ID
+            ).catch(() => null);
+
+            if (!channel || !channel.isTextBased()) {
+                return interaction.reply({
+                    content: 'روم الإعلانات غير موجود أو غير صالح.',
+                    ephemeral: true
+                });
+            }
+
+            await interaction.deferReply({ ephemeral: true });
+
+            await channel.send({
+                embeds: [
+                    new EmbedBuilder()
+                        .setColor(0xE67E22)
+                        .setTitle('إعلان جديد')
+                        .setDescription(text)
+                        .setFooter({
+                            text: `MAGMA SYSTEM | ${interaction.user.tag}`
+                        })
+                        .setTimestamp()
+                ],
+                allowedMentions: {
+                    parse: []
+                }
+            });
+
+            return interaction.editReply(
+                'تم إرسال إعلانك بنجاح.'
+            );
+        }
+
+        // الذكاء الاصطناعي
+        if (interaction.commandName === 'ذكاء') {
+            const question = interaction.options.getString('question');
+
+            await interaction.deferReply();
+
+            const answer = await askAI(userId, question);
+
+            return interaction.editReply({
+                content: answer.slice(0, 1900)
+            });
+        }
+
+        // إنشاء قيفواي
+        if (interaction.commandName === 'قيفواي') {
+            const prize = interaction.options.getInteger('prize');
+            const winnerCount = interaction.options.getInteger('winners');
+            const durationText = interaction.options.getString('duration');
+
+            const duration = parseDuration(durationText);
+
+            if (!duration) {
+                return interaction.reply({
+                    content:
+                        'المدة غير صحيحة. استخدم مثلاً: 10m أو 2h أو 1d.',
+                    ephemeral: true
+                });
+            }
+
+            if (getBalance(guildId, userId) < prize) {
+                return interaction.reply({
+                    content: 'رصيدك لا يكفي لإنشاء هذا القيفواي.',
+                    ephemeral: true
+                });
+            }
+
+            setBalance(
+                guildId,
+                userId,
+                getBalance(guildId, userId) - prize
+            );
+
+            const giveaway = {
+                guildId,
+                channelId: interaction.channelId,
+                messageId: null,
+                hostId: userId,
+                prizeAmount: prize,
+                winnerCount,
+                endsAt: Date.now() + duration,
+                participants: [],
+                winners: [],
+                ended: false,
+                rewardDistributed: false
+            };
+
+            const message = await interaction.channel.send({
+                embeds: [
+                    makeGiveawayEmbed(giveaway)
+                ]
+            });
+
+            giveaway.messageId = message.id;
+
+            giveaways.push(giveaway);
+            savePersistentData();
+
+            await message.react(GIVEAWAY_EMOJI);
+
+            return interaction.reply({
+                content: `تم إنشاء القيفواي بنجاح!`,
+                ephemeral: true
+            });
+        }
+
+        // أوامر الإدارة
+        if (
+            ['اضافة', 'سحب', 'تصفير', 'انهاء'].includes(
+                interaction.commandName
+            )
+        ) {
+            if (
+                !interaction.memberPermissions?.has(
+                    PermissionFlagsBits.ManageGuild
+                )
+            ) {
+                return interaction.reply({
+                    content: 'ليس لديك صلاحية استخدام هذا الأمر.',
+                    ephemeral: true
+                });
+            }
+        }
+
+        if (interaction.commandName === 'اضافة') {
+            const member = interaction.options.getUser('member');
+            const amount = interaction.options.getInteger('amount');
+
+            setBalance(
+                guildId,
+                member.id,
+                getBalance(guildId, member.id) + amount
+            );
+
+            return interaction.reply(
+                `تمت إضافة **${formatMoney(amount)} MAGMA** إلى <@${member.id}>.`
+            );
+        }
+
+        if (interaction.commandName === 'سحب') {
+            const member = interaction.options.getUser('member');
+            const amount = interaction.options.getInteger('amount');
+
+            const balance = getBalance(guildId, member.id);
+
+            if (balance < amount) {
+                return interaction.reply({
+                    content: 'رصيد العضو أقل من المبلغ المطلوب سحبه.',
+                    ephemeral: true
+                });
+            }
+
+            setBalance(
+                guildId,
+                member.id,
+                balance - amount
+            );
+
+            return interaction.reply(
+                `تم سحب **${formatMoney(amount)} MAGMA** من <@${member.id}>.`
+            );
+        }
+
+        if (interaction.commandName === 'تصفير') {
+            const member = interaction.options.getUser('member');
+
+            setBalance(guildId, member.id, 0);
+
+            return interaction.reply(
+                `تم تصفير رصيد <@${member.id}>.`
+            );
+        }
+
+        if (interaction.commandName === 'انهاء') {
+            const messageId =
+                interaction.options.getString('message_id');
+
+            const giveaway = giveaways.find(
+                item =>
+                    item.messageId === messageId &&
+                    item.guildId === guildId
+            );
+
+            if (!giveaway) {
+                return interaction.reply({
+                    content: 'لم يتم العثور على هذا القيفواي.',
+                    ephemeral: true
+                });
+            }
+
+            if (giveaway.ended) {
+                return interaction.reply({
+                    content: 'هذا القيفواي منتهٍ بالفعل.',
+                    ephemeral: true
+                });
+            }
+
+            await interaction.deferReply();
+
+            await finishGiveaway(giveaway);
+
+            return interaction.editReply(
+                'تم إنهاء القيفواي.'
+            );
+        }
+
+    } catch (error) {
+        console.error('Interaction error:', error);
+
+        const message = 'حدث خطأ أثناء تنفيذ الأمر. راجع سجل التشغيل.';
+
+        if (interaction.deferred || interaction.replied) {
+            await interaction.editReply({
+                content: message
+            }).catch(() => {});
+        } else {
+            await interaction.reply({
+                content: message,
+                ephemeral: true
+            }).catch(() => {});
+        }
+    }
+});
+
+// ==========================================
+// MAGMA SYSTEM | START
+// ==========================================
+
+client.once(Events.ClientReady, async readyClient => {
+    console.log('================================');
+    console.log(`MAGMA SYSTEM ONLINE`);
+    console.log(`Bot: ${readyClient.user.tag}`);
+    console.log(`Guild: ${GUILD_ID}`);
+    console.log('================================');
 
     try {
         await registerCommands();
-        console.log('MAGMA SYSTEM: Commands registered successfully.');
+
+        console.log('Slash commands registered successfully.');
+
+        for (const guild of readyClient.guilds.cache.values()) {
+            await cacheGuildInvites(guild);
+        }
 
         await checkGiveaways();
-        setInterval(checkGiveaways, 15000);
+
+        setInterval(() => {
+            checkGiveaways().catch(console.error);
+        }, 15000);
+
+        console.log('MAGMA SYSTEM is fully ready.');
 
     } catch (error) {
         console.error('MAGMA startup error:', error);
     }
 });
 
-client.login(process.env.DISCORD_TOKEN).catch(error => {
+client.on(Events.Error, error => {
+    console.error('Discord client error:', error);
+});
+
+process.on('unhandledRejection', error => {
+    console.error('Unhandled promise rejection:', error);
+});
+
+client.login(TOKEN).catch(error => {
     console.error('MAGMA LOGIN ERROR:', error);
+    process.exit(1);
 });
