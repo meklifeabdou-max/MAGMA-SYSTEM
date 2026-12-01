@@ -632,11 +632,28 @@ async function handleConversionButton(interaction) {
                 }).catch(console.error);
             }
 
-            await notifyConversionUser(
-                request.userId,
-                `تم قبول طلب تحويل ${formatMoney(request.amount)} MAGMA.\n` +
-                `المبلغ المقابل: ${formatMoney(request.amount / 2)} ProBot Credits.\n` +
-                'سيتم تسليم الرصيد يدوياً من الإدارة.'
+
+// إعلان نجاح التحويل برسالة عادية
+const successChannel = await client.channels.fetch(
+    ADS_AND_SUCCESS_CHANNEL_ID
+).catch(() => null);
+
+if (
+    successChannel &&
+    successChannel.isTextBased() &&
+    successChannel.guildId === request.guildId
+) {
+    await successChannel.send({
+        content:
+            `🎉 **${formatMoney(request.amount)} MAGMA** ` +
+            `تم بنجاح تحويلها للعضو <@${request.userId}> ` +
+            `مقابل **${formatMoney(request.amount / 2)} ProBot Credits**.`,
+        allowedMentions: {
+            users: [request.userId]
+        }
+    });
+}
+
             );
 
             return interaction.editReply(
