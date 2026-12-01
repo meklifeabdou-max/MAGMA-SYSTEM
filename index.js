@@ -74,7 +74,7 @@ async function finishGiveaway(giveaway) {
         if (channel?.isTextBased()) {
             await channel.send({
                 content:
-                    `انتهى القيفواي!\n` +
+                    \`انتهى القيفواي!\n\` +
                     `الفائزون: ${winners.map(id => `<@${id}>`).join('، ')}\n` +
                     `الجائزة الإجمالية: **${formatMoney(giveaway.prizeAmount)} MAGMA**`
             }).catch(() => {});
