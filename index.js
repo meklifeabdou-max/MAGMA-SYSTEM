@@ -481,10 +481,12 @@ client.on(Events.MessageReactionRemove, async (reaction, user) => {
 });
 
 
+
 // ==========================================
 // MAGMA SYSTEM | AUTO AI
 // ==========================================
 
+const GROQ_MODEL = 'openai/gpt-oss-120b';
 const aiHistory = database.aiHistory;
 
 function cleanAIHistory(userId) {
@@ -496,8 +498,10 @@ function cleanAIHistory(userId) {
 }
 
 async function askAI(userId, prompt) {
-    if (!GROQ_API_KEY) {
-        throw new Error('GROQ_API_KEY is missing.');
+    const apiKey = process.env.GROQ_API_KEY;
+
+    if (!apiKey) {
+        throw new Error('GROQ_API_KEY is missing from GitHub Secrets.');
     }
 
     const history = aiHistory[userId] || [];
@@ -507,8 +511,9 @@ async function askAI(userId, prompt) {
             role: 'system',
             content:
                 'أنت مساعد ذكي داخل سيرفر MAGMA. ' +
-                'أجب باللغة العربية بشكل طبيعي وواضح ومختصر. ' +
-                'كن ودوداً ومفيداً، وافهم سياق المحادثة.'
+                'تحدث باللغة العربية بشكل طبيعي وواضح. ' +
+                'كن ودوداً ومفيداً وأجب عن الأسئلة مباشرة. ' +
+                'افهم سياق المحادثة السابقة ولا تكرر الإجابات.'
         },
         ...history,
         {
@@ -522,21 +527,23 @@ async function askAI(userId, prompt) {
         {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${GROQ_API_KEY}`,
+                Authorization: `Bearer ${apiKey}`,
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({
                 model: GROQ_MODEL,
                 messages,
                 temperature: 0.7,
-                max_tokens: 700
+                max_completion_tokens: 700
             })
         }
     );
 
     if (!response.ok) {
+        const errorText = await response.text();
+
         throw new Error(
-            `Groq API error ${response.status}: ${await response.text()}`
+            `Groq API Error ${response.status}: ${errorText}`
         );
     }
 
@@ -546,7 +553,7 @@ async function askAI(userId, prompt) {
         data.choices?.[0]?.message?.content?.trim();
 
     if (!answer) {
-        throw new Error('AI returned an empty response.');
+        throw new Error('Groq returned an empty response.');
     }
 
     history.push(
@@ -555,14 +562,17 @@ async function askAI(userId, prompt) {
     );
 
     aiHistory[userId] = history;
-    cleanAIHistory(userId);
 
+    cleanAIHistory(userId);
     savePersistentData();
 
     return answer;
 }
 
-// منع معالجة الرسالة أكثر من مرة
+// ==========================================
+// MAGMA SYSTEM | AUTO AI LISTENER
+// ==========================================
+
 const processedAIMessages = new Set();
 
 client.on(Events.MessageCreate, async message => {
@@ -570,26 +580,29 @@ client.on(Events.MessageCreate, async message => {
 
     const mentioned = message.mentions.has(client.user);
 
-    const repliedToBot =
-        message.reference?.messageId &&
-        await message.channel.messages.fetch(
-            message.reference.messageId
-        ).then(reply => reply.author.id === client.user.id)
-            .catch(() => false);
+    let repliedToBot = false;
 
+    if (message.reference?.messageId) {
+        const repliedMessage = await message.channel.messages.fetch(
+            message.reference.messageId
+        ).catch(() => null);
+
+        repliedToBot =
+            repliedMessage?.author?.id === client.user.id;
+    }
+
+    // لا يرد إلا عند المنشن أو الرد على البوت
     if (!mentioned && !repliedToBot) return;
 
+    // منع معالجة الرسالة مرتين
     if (processedAIMessages.has(message.id)) return;
+
     processedAIMessages.add(message.id);
 
     try {
         let prompt = message.content
             .replace(/<@!?\d+>/g, '')
             .trim();
-
-        if (!prompt && repliedToBot) {
-            prompt = message.content.trim();
-        }
 
         if (!prompt) {
             prompt = 'مرحبا، كيف يمكنك مساعدتي؟';
@@ -610,13 +623,19 @@ client.on(Events.MessageCreate, async message => {
         });
 
     } catch (error) {
-        console.error('MAGMA AI error:', error);
+        console.error('MAGMA AI ERROR:', error);
 
         await message.reply(
             'حدث خطأ أثناء تشغيل الذكاء الاصطناعي، حاول مرة أخرى.'
         ).catch(() => {});
+
+    } finally {
+        processedAIMessages.delete(message.id);
     }
 });
+
+console.log('MAGMA AUTO AI SYSTEM LOADED.');
+
 
 // ==========================================
 // MAGMA SYSTEM | SLASH COMMANDS
