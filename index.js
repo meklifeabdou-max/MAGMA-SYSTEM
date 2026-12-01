@@ -504,3 +504,25 @@ async function registerCommands() {
 
     console.log('MAGMA slash commands registered.');
 }
+// ==========================================
+// MAGMA SYSTEM | START BOT
+// ==========================================
+
+client.once(Events.ClientReady, async (readyClient) => {
+    console.log(`MAGMA SYSTEM ONLINE: ${readyClient.user.tag}`);
+
+    try {
+        await registerCommands();
+        console.log('MAGMA SYSTEM: Commands registered successfully.');
+
+        await checkGiveaways();
+        setInterval(checkGiveaways, 15000);
+
+    } catch (error) {
+        console.error('MAGMA startup error:', error);
+    }
+});
+
+client.login(process.env.DISCORD_TOKEN).catch(error => {
+    console.error('MAGMA LOGIN ERROR:', error);
+});
