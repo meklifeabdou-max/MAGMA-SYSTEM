@@ -2,12 +2,12 @@
 {
   "name": "magma-system",
   "version": "1.0.0",
-  "description": "MAGMA SYSTEM Discord Bot",
+  "description": "MAGMA Discord Bot",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "discord.js": "^14.22.1"
+    "discord.js": "^14.19.3"
   }
 }
