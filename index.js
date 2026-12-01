@@ -480,8 +480,9 @@ client.on(Events.MessageReactionRemove, async (reaction, user) => {
     }
 });
 
+
 // ==========================================
-// MAGMA SYSTEM | AI
+// MAGMA SYSTEM | AUTO AI
 // ==========================================
 
 const aiHistory = database.aiHistory;
@@ -505,8 +506,9 @@ async function askAI(userId, prompt) {
         {
             role: 'system',
             content:
-                'أنت مساعد ذكي داخل سيرفر ديسكورد اسمه MAGMA. ' +
-                'أجب باللغة العربية بشكل واضح ومختصر ومفيد.'
+                'أنت مساعد ذكي داخل سيرفر MAGMA. ' +
+                'أجب باللغة العربية بشكل طبيعي وواضح ومختصر. ' +
+                'كن ودوداً ومفيداً، وافهم سياق المحادثة.'
         },
         ...history,
         {
@@ -559,6 +561,62 @@ async function askAI(userId, prompt) {
 
     return answer;
 }
+
+// منع معالجة الرسالة أكثر من مرة
+const processedAIMessages = new Set();
+
+client.on(Events.MessageCreate, async message => {
+    if (message.author.bot || !message.guild) return;
+
+    const mentioned = message.mentions.has(client.user);
+
+    const repliedToBot =
+        message.reference?.messageId &&
+        await message.channel.messages.fetch(
+            message.reference.messageId
+        ).then(reply => reply.author.id === client.user.id)
+            .catch(() => false);
+
+    if (!mentioned && !repliedToBot) return;
+
+    if (processedAIMessages.has(message.id)) return;
+    processedAIMessages.add(message.id);
+
+    try {
+        let prompt = message.content
+            .replace(/<@!?\d+>/g, '')
+            .trim();
+
+        if (!prompt && repliedToBot) {
+            prompt = message.content.trim();
+        }
+
+        if (!prompt) {
+            prompt = 'مرحبا، كيف يمكنك مساعدتي؟';
+        }
+
+        await message.channel.sendTyping();
+
+        const answer = await askAI(
+            message.author.id,
+            prompt
+        );
+
+        await message.reply({
+            content: answer.slice(0, 1900),
+            allowedMentions: {
+                repliedUser: false
+            }
+        });
+
+    } catch (error) {
+        console.error('MAGMA AI error:', error);
+
+        await message.reply(
+            'حدث خطأ أثناء تشغيل الذكاء الاصطناعي، حاول مرة أخرى.'
+        ).catch(() => {});
+    }
+});
 
 // ==========================================
 // MAGMA SYSTEM | SLASH COMMANDS
