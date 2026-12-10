@@ -1,0 +1,39 @@
+name: MAGMA SYSTEM
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+concurrency:
+  group: magma-system-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run MAGMA SYSTEM
+        env:
+          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          GUILD_ID: ${{ secrets.GUILD_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ADS_CHANNEL_ID: ${{ secrets.ADS_CHANNEL_ID }}
+          TICKET_STAFF_ROLE_ID: ${{ secrets.TICKET_STAFF_ROLE_ID }}
+          ADS_TICKET_CATEGORY_ID: ${{ secrets.ADS_TICKET_CATEGORY_ID }}
+          SUPPORT_TICKET_CATEGORY_ID: ${{ secrets.SUPPORT_TICKET_CATEGORY_ID }}
+        run: npm start
